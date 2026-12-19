@@ -10,7 +10,7 @@ void main() {
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('Pocket Ledger'), findsOneWidget);
+    expect(find.text('Talli'), findsOneWidget);
     expect(find.text('Transactions'), findsOneWidget);
     expect(find.text('Add transaction'), findsWidgets);
   });
@@ -28,11 +28,49 @@ void main() {
 
     await tester.tap(find.text('Settings').last);
     await tester.pumpAndSettle();
+    await _scrollSettings(tester);
+    await tester.ensureVisible(find.text('Manage categories'));
     expect(find.text('Manage categories'), findsOneWidget);
 
     await tester.tap(find.text('Dashboard').last);
     await tester.pumpAndSettle();
     expect(find.text('Recent activity'), findsOneWidget);
+  });
+
+  testWidgets('theme selection updates the app appearance', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings').last);
+    await tester.pumpAndSettle();
+
+    await _scrollSettings(tester, distance: 300);
+    await tester.ensureVisible(find.text('Dark'));
+    await tester.tap(find.text('Dark'));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.text('Appearance'))).brightness,
+      Brightness.dark,
+    );
+
+    await tester.tap(find.text('Light'));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.text('Appearance'))).brightness,
+      Brightness.light,
+    );
+
+    tester.binding.platformDispatcher.platformBrightnessTestValue =
+        Brightness.dark;
+    await _scrollSettings(tester, distance: 300);
+    await tester.ensureVisible(find.text('System'));
+    await tester.tap(find.text('System'));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.text('Appearance'))).brightness,
+      Brightness.dark,
+    );
+    tester.binding.platformDispatcher.clearPlatformBrightnessTestValue();
   });
 
   testWidgets('records a categorized expense from the transaction form',
@@ -53,6 +91,83 @@ void main() {
     expect(find.text('Lunch'), findsOneWidget);
     expect(find.textContaining('Food & dining'), findsOneWidget);
     expect(find.textContaining('Groceries'), findsOneWidget);
+  });
+
+  testWidgets('income amounts are green and expense amounts are red',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Add transaction'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, '42.50');
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save transaction'));
+    await tester.pumpAndSettle();
+    expect(_amountHasColor(tester, '42.50', const Color(0xFFC62828)), isTrue);
+
+    await tester.tap(find.byTooltip('Add transaction'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Income'));
+    await tester.enterText(find.byType(TextFormField).first, '8.00');
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save transaction'));
+    await tester.pumpAndSettle();
+    expect(_amountHasColor(tester, '8.00', const Color(0xFF1B7F45)), isTrue);
+  });
+
+  testWidgets('description is optional and empty entries use a useful title',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Add transaction'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, '15');
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save transaction'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Groceries'), findsOneWidget);
+    expect(find.text('Add a short description'), findsNothing);
+  });
+
+  testWidgets(
+      'new transaction date and time default to the current device time',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final beforeOpening = DateTime.now();
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Add transaction'));
+    await tester.pumpAndSettle();
+    final afterOpening = DateTime.now();
+
+    expect(
+      [
+        _dateLabel(beforeOpening),
+        _dateLabel(afterOpening),
+      ].any((label) => find.text(label).evaluate().isNotEmpty),
+      isTrue,
+    );
+    expect(
+      [
+        _timeLabel(beforeOpening),
+        _timeLabel(afterOpening),
+      ].any((label) => find.text(label).evaluate().isNotEmpty),
+      isTrue,
+    );
+
+    await tester.tap(find.text(_timeLabel(afterOpening)));
+    await tester.pumpAndSettle();
+    expect(find.text('OK'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('changes the available subcategory with its category',
@@ -78,6 +193,8 @@ void main() {
 
     await tester.tap(find.text('Settings').last);
     await tester.pumpAndSettle();
+    await _scrollSettings(tester);
+    await tester.ensureVisible(find.text('Manage categories'));
     await tester.tap(find.text('Manage categories'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -600));
@@ -86,17 +203,129 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, 'Pets');
     await tester.enterText(find.byType(TextField).last, 'Supplies');
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Choose category icon'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose an icon'), findsOneWidget);
+    await tester.drag(find.byType(GridView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pets').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Choose subcategory icon'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Food').last);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Create'));
     await tester.pumpAndSettle();
 
     expect(find.text('Pets'), findsOneWidget);
     expect(find.text('Supplies'), findsOneWidget);
+    expect(find.byIcon(Icons.pets_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.restaurant_outlined), findsOneWidget);
     await tester.tap(find.byTooltip('Add subcategory').last);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last, 'Veterinary');
+    await tester.ensureVisible(find.text('Subcategory icon'));
+    await tester.tap(find.text('Subcategory icon'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Food').last);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Add'));
     await tester.pumpAndSettle();
 
     expect(find.text('Veterinary'), findsOneWidget);
+    expect(find.byIcon(Icons.restaurant_outlined), findsNWidgets(2));
+  });
+
+  testWidgets('categories accept emoji typed with the keyboard',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings').last);
+    await tester.pumpAndSettle();
+    await _scrollSettings(tester);
+    await tester.ensureVisible(find.text('Manage categories'));
+    await tester.tap(find.text('Manage categories'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create category'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'Garden');
+    await tester.enterText(find.byType(TextField).last, 'Plants');
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Choose category icon'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Emoji'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('category-icon-emoji-input')),
+      '🪴',
+    );
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use emoji'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose an icon'), findsNothing);
+
+    await tester.tap(find.byTooltip('Choose subcategory icon'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Emoji'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('category-icon-emoji-input')),
+      '🌱',
+    );
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use emoji'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose an icon'), findsNothing);
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Garden'), findsOneWidget);
+    expect(find.text('🪴'), findsOneWidget);
+    expect(find.text('🌱'), findsOneWidget);
   });
 }
+
+bool _amountHasColor(WidgetTester tester, String amount, Color color) => tester
+    .widgetList<Text>(find.textContaining(amount))
+    .any((text) => text.style?.color == color);
+
+Future<void> _scrollSettings(
+  WidgetTester tester, {
+  double distance = 600,
+}) async {
+  await tester.drag(find.byType(ListView).last, Offset(0, -distance));
+  await tester.pumpAndSettle();
+}
+
+String _dateLabel(DateTime date) =>
+    '${date.day} ${_shortMonth(date.month)} ${date.year}';
+
+String _timeLabel(DateTime date) {
+  final hour = date.hour % 12 == 0 ? 12 : date.hour % 12;
+  final minute = date.minute.toString().padLeft(2, '0');
+  return '$hour:$minute ${date.hour < 12 ? 'AM' : 'PM'}';
+}
+
+String _shortMonth(int month) => const [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ][month - 1];

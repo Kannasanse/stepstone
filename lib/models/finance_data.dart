@@ -2,6 +2,8 @@ import 'package:uuid/uuid.dart';
 
 enum TransactionKind { expense, income }
 
+enum AppThemeMode { system, light, dark }
+
 extension TransactionKindLabel on TransactionKind {
   String get label => this == TransactionKind.expense ? 'Expense' : 'Income';
 
@@ -19,16 +21,24 @@ class FinanceCategory {
     required this.name,
     required this.kind,
     required List<String> subcategories,
+    this.iconKey = 'category',
+    Map<String, String> subcategoryIconKeys = const {},
     this.isCustom = false,
-  }) : subcategories = List.unmodifiable(subcategories);
+  })  : subcategories = List.unmodifiable(subcategories),
+        subcategoryIconKeys = Map.unmodifiable(subcategoryIconKeys);
 
   final String id;
   final String name;
   final TransactionKind kind;
   final List<String> subcategories;
+  final String iconKey;
+  final Map<String, String> subcategoryIconKeys;
   final bool isCustom;
 
-  FinanceCategory withSubcategory(String name) {
+  String iconKeyForSubcategory(String name) =>
+      subcategoryIconKeys[name] ?? defaultIconForSubcategory(name);
+
+  FinanceCategory withSubcategory(String name, {String? iconKey}) {
     if (subcategories.any((item) => item.toLowerCase() == name.toLowerCase())) {
       return this;
     }
@@ -37,6 +47,11 @@ class FinanceCategory {
       name: this.name,
       kind: kind,
       subcategories: [...subcategories, name],
+      iconKey: this.iconKey,
+      subcategoryIconKeys: {
+        ...subcategoryIconKeys,
+        name: iconKey ?? defaultIconForSubcategory(name),
+      },
       isCustom: isCustom,
     );
   }
@@ -46,17 +61,101 @@ class FinanceCategory {
         'name': name,
         'kind': kind.name,
         'subcategories': subcategories,
+        'iconKey': iconKey,
+        'subcategoryIconKeys': subcategoryIconKeys,
         'isCustom': isCustom,
       };
 
   factory FinanceCategory.fromJson(Map<String, Object?> json) {
+    final name = json['name']! as String;
+    final subcategories =
+        (json['subcategories']! as List<Object?>).cast<String>();
+    final subcategoryIcons = <String, String>{};
+    final rawIcons = json['subcategoryIconKeys'];
+    if (rawIcons is Map) {
+      for (final entry in rawIcons.entries) {
+        if (entry.key is String && entry.value is String) {
+          subcategoryIcons[entry.key as String] = entry.value as String;
+        }
+      }
+    }
+    for (final subcategory in subcategories) {
+      subcategoryIcons.putIfAbsent(
+        subcategory,
+        () => defaultIconForSubcategory(subcategory),
+      );
+    }
+
     return FinanceCategory(
       id: json['id']! as String,
-      name: json['name']! as String,
+      name: name,
       kind: TransactionKindLabel.fromJson(json['kind']),
-      subcategories: (json['subcategories']! as List<Object?>).cast<String>(),
+      subcategories: subcategories,
+      iconKey: json['iconKey'] as String? ?? defaultIconForCategory(name),
+      subcategoryIconKeys: subcategoryIcons,
       isCustom: json['isCustom'] as bool? ?? false,
     );
+  }
+}
+
+String defaultIconForCategory(String name) {
+  switch (name.toLowerCase()) {
+    case 'food & dining':
+      return 'food';
+    case 'home':
+      return 'home';
+    case 'transport':
+      return 'transport';
+    case 'health':
+      return 'health';
+    case 'lifestyle':
+      return 'shopping';
+    case 'work':
+      return 'work';
+    case 'investments':
+      return 'investment';
+    default:
+      return 'category';
+  }
+}
+
+String defaultIconForSubcategory(String name) {
+  switch (name.toLowerCase()) {
+    case 'groceries':
+      return 'groceries';
+    case 'restaurants':
+      return 'food';
+    case 'coffee':
+      return 'coffee';
+    case 'rent':
+    case 'supplies':
+      return 'home';
+    case 'utilities':
+      return 'utilities';
+    case 'fuel':
+    case 'taxi':
+    case 'public transit':
+      return 'transport';
+    case 'doctor':
+    case 'pharmacy':
+    case 'fitness':
+      return 'health';
+    case 'shopping':
+      return 'shopping';
+    case 'entertainment':
+      return 'entertainment';
+    case 'salary':
+    case 'freelance':
+    case 'bonus':
+      return 'work';
+    case 'interest':
+    case 'dividends':
+    case 'returns':
+      return 'investment';
+    case 'gift':
+      return 'gift';
+    default:
+      return 'receipt';
   }
 }
 
@@ -159,11 +258,13 @@ class FinanceData {
   FinanceData({
     required List<FinanceTransaction> transactions,
     required List<FinanceCategory> categories,
+    this.themeMode = AppThemeMode.system,
   })  : transactions = List.unmodifiable(transactions),
         categories = List.unmodifiable(categories);
 
   final List<FinanceTransaction> transactions;
   final List<FinanceCategory> categories;
+  final AppThemeMode themeMode;
 
   static FinanceData initial() =>
       FinanceData(transactions: const [], categories: defaultCategories());
@@ -174,30 +275,60 @@ class FinanceData {
           name: 'Food & dining',
           kind: TransactionKind.expense,
           subcategories: ['Groceries', 'Restaurants', 'Coffee'],
+          iconKey: 'food',
+          subcategoryIconKeys: {
+            'Groceries': 'groceries',
+            'Restaurants': 'food',
+            'Coffee': 'coffee',
+          },
         ),
         FinanceCategory(
           id: 'expense_home',
           name: 'Home',
           kind: TransactionKind.expense,
           subcategories: ['Rent', 'Utilities', 'Supplies'],
+          iconKey: 'home',
+          subcategoryIconKeys: {
+            'Rent': 'home',
+            'Utilities': 'utilities',
+            'Supplies': 'shopping',
+          },
         ),
         FinanceCategory(
           id: 'expense_transport',
           name: 'Transport',
           kind: TransactionKind.expense,
           subcategories: ['Fuel', 'Public transit', 'Taxi'],
+          iconKey: 'transport',
+          subcategoryIconKeys: {
+            'Fuel': 'fuel',
+            'Public transit': 'transport',
+            'Taxi': 'transport',
+          },
         ),
         FinanceCategory(
           id: 'expense_health',
           name: 'Health',
           kind: TransactionKind.expense,
           subcategories: ['Doctor', 'Pharmacy', 'Fitness'],
+          iconKey: 'health',
+          subcategoryIconKeys: {
+            'Doctor': 'health',
+            'Pharmacy': 'health',
+            'Fitness': 'fitness',
+          },
         ),
         FinanceCategory(
           id: 'expense_lifestyle',
           name: 'Lifestyle',
           kind: TransactionKind.expense,
           subcategories: ['Shopping', 'Entertainment', 'Personal care'],
+          iconKey: 'shopping',
+          subcategoryIconKeys: {
+            'Shopping': 'shopping',
+            'Entertainment': 'entertainment',
+            'Personal care': 'health',
+          },
         ),
         FinanceCategory(
           id: 'expense_other',
@@ -210,34 +341,55 @@ class FinanceData {
           name: 'Work',
           kind: TransactionKind.income,
           subcategories: ['Salary', 'Freelance', 'Bonus'],
+          iconKey: 'work',
+          subcategoryIconKeys: {
+            'Salary': 'payments',
+            'Freelance': 'computer',
+            'Bonus': 'celebration',
+          },
         ),
         FinanceCategory(
           id: 'income_investments',
           name: 'Investments',
           kind: TransactionKind.income,
           subcategories: ['Interest', 'Dividends', 'Returns'],
+          iconKey: 'investment',
+          subcategoryIconKeys: {
+            'Interest': 'investment',
+            'Dividends': 'payments',
+            'Returns': 'payments',
+          },
         ),
         FinanceCategory(
           id: 'income_other',
           name: 'Other',
           kind: TransactionKind.income,
           subcategories: ['Gift', 'Refund', 'Miscellaneous'],
+          iconKey: 'payments',
+          subcategoryIconKeys: {
+            'Gift': 'gift',
+            'Refund': 'payments',
+            'Miscellaneous': 'receipt',
+          },
         ),
       ];
 
   FinanceData copyWith({
     List<FinanceTransaction>? transactions,
     List<FinanceCategory>? categories,
+    AppThemeMode? themeMode,
   }) =>
       FinanceData(
         transactions: transactions ?? this.transactions,
         categories: categories ?? this.categories,
+        themeMode: themeMode ?? this.themeMode,
       );
 
   Map<String, Object?> toJson() => {
         'transactions':
             transactions.map((transaction) => transaction.toJson()).toList(),
         'categories': categories.map((category) => category.toJson()).toList(),
+        'themeMode': themeMode.name,
       };
 
   factory FinanceData.fromJson(Map<String, Object?> json) => FinanceData(
@@ -251,5 +403,9 @@ class FinanceData {
             .map((item) =>
                 FinanceCategory.fromJson(item! as Map<String, Object?>))
             .toList(),
+        themeMode: AppThemeMode.values.firstWhere(
+          (mode) => mode.name == json['themeMode'],
+          orElse: () => AppThemeMode.system,
+        ),
       );
 }

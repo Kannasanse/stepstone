@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/finance_data.dart';
+import '../widgets/category_icon_pack.dart';
 
 class CategoryManagerScreen extends StatefulWidget {
   const CategoryManagerScreen({
@@ -34,7 +35,13 @@ class _CategoryManagerScreenState extends State<CategoryManagerScreen> {
   }
 
   Future<void> _addCategory() async {
-    final result = await showDialog<({String name, String subcategory})>(
+    final result = await showDialog<
+        ({
+          String name,
+          String subcategory,
+          String categoryIconKey,
+          String subcategoryIconKey,
+        })>(
       context: context,
       builder: (context) => const _AddCategoryDialog(),
     );
@@ -56,6 +63,10 @@ class _CategoryManagerScreenState extends State<CategoryManagerScreen> {
         name: result.name,
         kind: _kind,
         subcategories: [result.subcategory],
+        iconKey: result.categoryIconKey,
+        subcategoryIconKeys: {
+          result.subcategory: result.subcategoryIconKey,
+        },
         isCustom: true,
       ),
     ];
@@ -64,18 +75,20 @@ class _CategoryManagerScreenState extends State<CategoryManagerScreen> {
   }
 
   Future<void> _addSubcategory(FinanceCategory category) async {
-    final subcategory = await showDialog<String>(
+    final result = await showDialog<({String name, String iconKey})>(
       context: context,
       builder: (context) => const _AddSubcategoryDialog(),
     );
-    if (subcategory == null || !mounted) return;
+    if (result == null || !mounted) return;
     if (category.subcategories.any(
-      (item) => item.toLowerCase() == subcategory.toLowerCase(),
+      (item) => item.toLowerCase() == result.name.toLowerCase(),
     )) {
       _message('That subcategory already exists.');
       return;
     }
-    _updateCategory(category.withSubcategory(subcategory));
+    _updateCategory(
+      category.withSubcategory(result.name, iconKey: result.iconKey),
+    );
   }
 
   void _message(String message) {
@@ -145,12 +158,12 @@ class _CategoryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Card(
-        color: Colors.white,
+        color: Theme.of(context).colorScheme.surface,
         elevation: 0,
         margin: const EdgeInsets.only(bottom: 10),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: Color(0xFFE7EAE5)),
+          side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
         ),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
@@ -159,6 +172,11 @@ class _CategoryCard extends StatelessWidget {
             children: [
               Row(
                 children: [
+                  CategoryIconView(
+                    iconKey: category.iconKey,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       category.name,
@@ -184,9 +202,14 @@ class _CategoryCard extends StatelessWidget {
                 children: category.subcategories
                     .map(
                       (subcategory) => Chip(
+                        avatar: CategoryIconView(
+                          iconKey: category.iconKeyForSubcategory(subcategory),
+                          size: 16,
+                        ),
                         label: Text(subcategory),
                         visualDensity: VisualDensity.compact,
-                        backgroundColor: const Color(0xFFF2F4F1),
+                        backgroundColor:
+                            Theme.of(context).colorScheme.surfaceContainerLow,
                         side: BorderSide.none,
                       ),
                     )
@@ -208,6 +231,8 @@ class _AddCategoryDialog extends StatefulWidget {
 class _AddCategoryDialogState extends State<_AddCategoryDialog> {
   final _nameController = TextEditingController();
   final _subcategoryController = TextEditingController();
+  String _categoryIconKey = 'category';
+  String _subcategoryIconKey = 'receipt';
 
   @override
   void dispose() {
@@ -220,29 +245,73 @@ class _AddCategoryDialogState extends State<_AddCategoryDialog> {
     final name = _nameController.text.trim();
     final subcategory = _subcategoryController.text.trim();
     if (name.isEmpty || subcategory.isEmpty) return;
-    Navigator.pop(context, (name: name, subcategory: subcategory));
+    Navigator.pop(
+      context,
+      (
+        name: name,
+        subcategory: subcategory,
+        categoryIconKey: _categoryIconKey,
+        subcategoryIconKey: _subcategoryIconKey,
+      ),
+    );
+  }
+
+  Future<void> _chooseCategoryIcon() async {
+    final key = await showCategoryIconPicker(
+      context,
+      selectedKey: _categoryIconKey,
+    );
+    if (key != null && mounted) setState(() => _categoryIconKey = key);
+  }
+
+  Future<void> _chooseSubcategoryIcon() async {
+    final key = await showCategoryIconPicker(
+      context,
+      selectedKey: _subcategoryIconKey,
+    );
+    if (key != null && mounted) setState(() => _subcategoryIconKey = key);
   }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
         title: const Text('Create category'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: _nameController,
-              autofocus: true,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(labelText: 'Category name'),
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .42,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: _nameController,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: InputDecoration(
+                    labelText: 'Category name',
+                    suffixIcon: IconButton(
+                      tooltip: 'Choose category icon',
+                      onPressed: _chooseCategoryIcon,
+                      icon: CategoryIconView(iconKey: _categoryIconKey),
+                    ),
+                  ),
+                ),
+                TextField(
+                  controller: _subcategoryController,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: InputDecoration(
+                    labelText: 'First subcategory',
+                    suffixIcon: IconButton(
+                      tooltip: 'Choose subcategory icon',
+                      onPressed: _chooseSubcategoryIcon,
+                      icon: CategoryIconView(iconKey: _subcategoryIconKey),
+                    ),
+                  ),
+                  onSubmitted: (_) => _submit(),
+                ),
+              ],
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _subcategoryController,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(labelText: 'First subcategory'),
-              onSubmitted: (_) => _submit(),
-            ),
-          ],
+          ),
         ),
         actions: [
           TextButton(
@@ -263,6 +332,7 @@ class _AddSubcategoryDialog extends StatefulWidget {
 
 class _AddSubcategoryDialogState extends State<_AddSubcategoryDialog> {
   final _controller = TextEditingController();
+  String _iconKey = 'receipt';
 
   @override
   void dispose() {
@@ -272,7 +342,14 @@ class _AddSubcategoryDialogState extends State<_AddSubcategoryDialog> {
 
   void _submit() {
     final name = _controller.text.trim();
-    if (name.isNotEmpty) Navigator.pop(context, name);
+    if (name.isNotEmpty) {
+      Navigator.pop(context, (name: name, iconKey: _iconKey));
+    }
+  }
+
+  Future<void> _chooseIcon() async {
+    final key = await showCategoryIconPicker(context, selectedKey: _iconKey);
+    if (key != null && mounted) setState(() => _iconKey = key);
   }
 
   @override
@@ -285,12 +362,50 @@ class _AddSubcategoryDialogState extends State<_AddSubcategoryDialog> {
           decoration: const InputDecoration(labelText: 'Subcategory name'),
           onSubmitted: (_) => _submit(),
         ),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: _IconChoiceTile(
+              label: 'Subcategory icon',
+              iconKey: _iconKey,
+              onTap: _chooseIcon,
+            ),
           ),
-          FilledButton(onPressed: _submit, child: const Text('Add')),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(onPressed: _submit, child: const Text('Add')),
+            ],
+          ),
         ],
+      );
+}
+
+class _IconChoiceTile extends StatelessWidget {
+  const _IconChoiceTile({
+    required this.label,
+    required this.iconKey,
+    required this.onTap,
+  });
+
+  final String label;
+  final String iconKey;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        leading: CategoryIconView(iconKey: iconKey),
+        title: Text(label),
+        subtitle: Text(categoryIconLabel(iconKey)),
+        trailing: const Icon(Icons.edit_outlined, size: 18),
+        onTap: onTap,
       );
 }
