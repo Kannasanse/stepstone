@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import '../models/finance_data.dart';
 import '../services/attachment_storage.dart';
 import '../widgets/category_icon_pack.dart';
+import '../widgets/image_attachment_preview.dart';
 
 class TransactionFormScreen extends StatefulWidget {
   const TransactionFormScreen({
@@ -288,10 +289,7 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          CategoryIconView(
-                            iconKey: category.iconKey,
-                            size: 20,
-                          ),
+                          CategoryIconView(iconKey: category.iconKey, size: 20),
                           const SizedBox(width: 8),
                           Text(category.name),
                         ],
@@ -314,8 +312,9 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           CategoryIconView(
-                            iconKey:
-                                _selectedCategory!.iconKeyForSubcategory(name),
+                            iconKey: _selectedCategory!.iconKeyForSubcategory(
+                              name,
+                            ),
                             size: 20,
                           ),
                           const SizedBox(width: 8),
@@ -392,25 +391,35 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
               )
             else
               ..._attachments.map(
-                (attachment) => ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  leading: Icon(
-                    attachment.isImage
-                        ? Icons.image_outlined
-                        : Icons.insert_drive_file_outlined,
-                  ),
-                  title: Text(
-                    attachment.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: IconButton(
-                    tooltip: 'Remove attachment',
-                    onPressed: () => _removeAttachment(attachment),
-                    icon: const Icon(Icons.close, size: 18),
-                  ),
-                ),
+                (attachment) => attachment.isImage
+                    ? Padding(
+                        key: ValueKey(
+                          'attachment-image-row-${attachment.path}',
+                        ),
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: ImageAttachmentThumbnail(
+                            attachment: attachment,
+                            onRemove: () => _removeAttachment(attachment),
+                          ),
+                        ),
+                      )
+                    : ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        leading: const Icon(Icons.insert_drive_file_outlined),
+                        title: Text(
+                          attachment.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: IconButton(
+                          tooltip: 'Remove attachment',
+                          onPressed: () => _removeAttachment(attachment),
+                          icon: const Icon(Icons.close, size: 18),
+                        ),
+                      ),
               ),
             const SizedBox(height: 24),
             FilledButton(

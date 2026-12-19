@@ -13,6 +13,10 @@ import 'screens/transaction_form_screen.dart';
 import 'services/attachment_storage.dart';
 import 'services/finance_csv_importer.dart';
 import 'services/local_finance_store.dart';
+import 'widgets/category_icon_pack.dart';
+import 'widgets/image_attachment_preview.dart';
+import 'widgets/loading_skeleton.dart';
+import 'widgets/transaction_breakdown_chart.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -54,9 +58,7 @@ class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
             home: snapshot.hasError
                 ? _StartupError(message: snapshot.error.toString())
                 : !snapshot.hasData
-                    ? const Scaffold(
-                        body: Center(child: CircularProgressIndicator()),
-                      )
+                    ? const FinanceLoadingSkeleton()
                     : FinanceHomeScreen(
                         initialData: snapshot.data!.data,
                         store: snapshot.data!.store,
@@ -364,19 +366,7 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
     return Scaffold(
       appBar: AppBar(
         title: _selectedIndex == 0
-            ? const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Talli',
-                    style: TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  Text(
-                    'Your money, in perspective',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w400),
-                  ),
-                ],
-              )
+            ? const Text('Talli', style: TextStyle(fontWeight: FontWeight.w800))
             : Text(_selectedIndex == 1 ? 'Transactions' : 'Settings'),
       ),
       body: IndexedStack(
@@ -386,6 +376,8 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
             income: income,
             expenses: expenses,
             transactions: transactions.take(4).toList(),
+            allTransactions: transactions,
+            categories: _data.categories,
             categoriesById: categoriesById,
             currency: currency,
             onSeeAll: () => setState(() => _selectedIndex = 1),
@@ -486,6 +478,8 @@ class _DashboardTab extends StatelessWidget {
     required this.income,
     required this.expenses,
     required this.transactions,
+    required this.allTransactions,
+    required this.categories,
     required this.categoriesById,
     required this.currency,
     required this.onSeeAll,
@@ -496,6 +490,8 @@ class _DashboardTab extends StatelessWidget {
   final double income;
   final double expenses;
   final List<FinanceTransaction> transactions;
+  final List<FinanceTransaction> allTransactions;
+  final List<FinanceCategory> categories;
   final Map<String, FinanceCategory> categoriesById;
   final String Function(double) currency;
   final VoidCallback onSeeAll;
@@ -522,10 +518,7 @@ class _DashboardTab extends StatelessWidget {
                     style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
                   ),
                 ),
-                TextButton(
-                  onPressed: onSeeAll,
-                  child: const Text('View all'),
-                ),
+                TextButton(onPressed: onSeeAll, child: const Text('View all')),
               ],
             ),
             if (transactions.isEmpty)
@@ -546,6 +539,12 @@ class _DashboardTab extends StatelessWidget {
                   ),
                 ),
               ),
+            const SizedBox(height: 18),
+            TransactionBreakdownChart(
+              transactions: allTransactions,
+              categories: categories,
+              currency: currency,
+            ),
           ],
         ),
       );
@@ -609,9 +608,7 @@ class _TransactionsTab extends StatelessWidget {
             ),
             Expanded(
               child: transactions.isEmpty
-                  ? _EmptyState(
-                      hasTransactions: allTransactions.isNotEmpty,
-                    )
+                  ? _EmptyState(hasTransactions: allTransactions.isNotEmpty)
                   : ListView.separated(
                       padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
                       itemCount: transactions.length,
@@ -653,11 +650,6 @@ class _SettingsTab extends StatelessWidget {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
           children: [
-            const Text(
-              'Make your ledger yours',
-              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 14),
             Card(
               color: Theme.of(context).colorScheme.surface,
               elevation: 0,
@@ -805,8 +797,10 @@ class _SettingsTab extends StatelessWidget {
                 ),
               ),
               child: ListTile(
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
                 leading: Container(
                   width: 44,
                   height: 44,
@@ -1045,6 +1039,11 @@ class _TransactionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isIncome = transaction.kind == TransactionKind.income;
+    final subcategoryIconKey =
+        category?.iconKeyForSubcategory(transaction.subcategory) ?? 'receipt';
+    final imageAttachments = transaction.attachments.where(
+      (attachment) => attachment.isImage,
+    );
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final amountColor = isIncome
         ? (isDark ? const Color(0xFF81C784) : const Color(0xFF1B7F45))
@@ -1069,10 +1068,8 @@ class _TransactionTile extends StatelessWidget {
                       : Theme.of(context).colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Icon(
-                  isIncome
-                      ? Icons.south_west_rounded
-                      : Icons.north_east_rounded,
+                child: CategoryIconView(
+                  iconKey: subcategoryIconKey,
                   color: amountColor,
                   size: 21,
                 ),
@@ -1108,6 +1105,23 @@ class _TransactionTile extends StatelessWidget {
                         fontSize: 11,
                       ),
                     ),
+                    if (imageAttachments.isNotEmpty) ...[
+                      const SizedBox(height: 7),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: imageAttachments
+                            .take(3)
+                            .map(
+                              (attachment) => ImageAttachmentThumbnail(
+                                attachment: attachment,
+                                width: 46,
+                                height: 38,
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    ],
                   ],
                 ),
               ),
