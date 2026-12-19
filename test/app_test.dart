@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:finance_tracker/main.dart';
+import 'package:finance_tracker/models/finance_data.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,15 +11,52 @@ void main() {
   testWidgets('opens the transaction list with an add action', (tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const FinanceTrackerApp());
+    expect(
+      find.byKey(const ValueKey('finance-startup-skeleton')),
+      findsOneWidget,
+    );
     await tester.pumpAndSettle();
 
     expect(find.text('Talli'), findsOneWidget);
+    expect(find.text('Your money, in perspective'), findsNothing);
+    expect(find.text('Make your ledger yours'), findsNothing);
     expect(find.text('Transactions'), findsOneWidget);
     expect(find.text('Add transaction'), findsWidgets);
   });
 
-  testWidgets('bottom navigation switches between all three tabs',
-      (tester) async {
+  testWidgets('transaction rows use the selected subcategory icon', (
+    tester,
+  ) async {
+    final transaction = FinanceTransaction.create(
+      kind: TransactionKind.expense,
+      amount: 25,
+      categoryId: 'expense_food',
+      subcategory: 'Groceries',
+      description: 'Market',
+      occurredAt: DateTime(2026, 12, 19),
+      attachments: const [],
+    );
+    final data = FinanceData(
+      transactions: [transaction],
+      categories: FinanceData.defaultCategories(),
+    );
+    SharedPreferences.setMockInitialValues({
+      'finance_tracker_data_v1': jsonEncode(data.toJson()),
+    });
+
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Transactions').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Market'), findsOneWidget);
+    expect(find.byIcon(Icons.shopping_cart_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.north_east_rounded), findsNothing);
+  });
+
+  testWidgets('bottom navigation switches between all three tabs', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
@@ -73,8 +113,9 @@ void main() {
     tester.binding.platformDispatcher.clearPlatformBrightnessTestValue();
   });
 
-  testWidgets('records a categorized expense from the transaction form',
-      (tester) async {
+  testWidgets('records a categorized expense from the transaction form', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
@@ -89,12 +130,13 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Lunch'), findsOneWidget);
-    expect(find.textContaining('Food & dining'), findsOneWidget);
+    expect(find.text('Food & dining · Groceries'), findsOneWidget);
     expect(find.textContaining('Groceries'), findsOneWidget);
   });
 
-  testWidgets('income amounts are green and expense amounts are red',
-      (tester) async {
+  testWidgets('income amounts are green and expense amounts are red', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
@@ -119,8 +161,9 @@ void main() {
     expect(_amountHasColor(tester, '8.00', const Color(0xFF1B7F45)), isTrue);
   });
 
-  testWidgets('description is optional and empty entries use a useful title',
-      (tester) async {
+  testWidgets('description is optional and empty entries use a useful title', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
@@ -138,40 +181,42 @@ void main() {
   });
 
   testWidgets(
-      'new transaction date and time default to the current device time',
-      (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final beforeOpening = DateTime.now();
-    await tester.pumpWidget(const FinanceTrackerApp());
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Add transaction'));
-    await tester.pumpAndSettle();
-    final afterOpening = DateTime.now();
+    'new transaction date and time default to the current device time',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final beforeOpening = DateTime.now();
+      await tester.pumpWidget(const FinanceTrackerApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Add transaction'));
+      await tester.pumpAndSettle();
+      final afterOpening = DateTime.now();
 
-    expect(
-      [
-        _dateLabel(beforeOpening),
-        _dateLabel(afterOpening),
-      ].any((label) => find.text(label).evaluate().isNotEmpty),
-      isTrue,
-    );
-    expect(
-      [
-        _timeLabel(beforeOpening),
-        _timeLabel(afterOpening),
-      ].any((label) => find.text(label).evaluate().isNotEmpty),
-      isTrue,
-    );
+      expect(
+        [
+          _dateLabel(beforeOpening),
+          _dateLabel(afterOpening),
+        ].any((label) => find.text(label).evaluate().isNotEmpty),
+        isTrue,
+      );
+      expect(
+        [
+          _timeLabel(beforeOpening),
+          _timeLabel(afterOpening),
+        ].any((label) => find.text(label).evaluate().isNotEmpty),
+        isTrue,
+      );
 
-    await tester.tap(find.text(_timeLabel(afterOpening)));
-    await tester.pumpAndSettle();
-    expect(find.text('OK'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-  });
+      await tester.tap(find.text(_timeLabel(afterOpening)));
+      await tester.pumpAndSettle();
+      expect(find.text('OK'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+    },
+  );
 
-  testWidgets('changes the available subcategory with its category',
-      (tester) async {
+  testWidgets('changes the available subcategory with its category', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
@@ -238,8 +283,9 @@ void main() {
     expect(find.byIcon(Icons.restaurant_outlined), findsNWidgets(2));
   });
 
-  testWidgets('categories accept emoji typed with the keyboard',
-      (tester) async {
+  testWidgets('categories accept emoji typed with the keyboard', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
