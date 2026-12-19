@@ -7,6 +7,7 @@ void main() {
   group('FinanceData', () {
     test('round trips transactions, categories, and local attachments', () {
       final original = FinanceData(
+        themeMode: AppThemeMode.dark,
         transactions: [
           FinanceTransaction(
             id: 'tx-1',
@@ -31,6 +32,8 @@ void main() {
             name: 'Pets',
             kind: TransactionKind.expense,
             subcategories: ['Food', 'Vet'],
+            iconKey: 'pets',
+            subcategoryIconKeys: {'Food': 'groceries', 'Vet': 'health'},
             isCustom: true,
           ),
         ],
@@ -48,16 +51,63 @@ void main() {
       );
       expect(restored.categories.single.subcategories, ['Food', 'Vet']);
       expect(restored.categories.single.isCustom, isTrue);
+      expect(restored.categories.single.iconKey, 'pets');
+      expect(
+        restored.categories.single.iconKeyForSubcategory('Vet'),
+        'health',
+      );
+      expect(restored.themeMode, AppThemeMode.dark);
     });
 
     test('custom subcategories are unique without changing built-in data', () {
       final category = FinanceData.defaultCategories().first;
-      final updated = category.withSubcategory('Dining out');
+      final updated =
+          category.withSubcategory('Dining out', iconKey: 'restaurant');
       final unchanged = updated.withSubcategory('dining out');
 
       expect(updated.subcategories, [...category.subcategories, 'Dining out']);
+      expect(updated.iconKeyForSubcategory('Dining out'), 'restaurant');
       expect(unchanged.subcategories, updated.subcategories);
       expect(category.subcategories, isNot(contains('Dining out')));
+    });
+
+    test('loads legacy categories without theme or icon metadata', () {
+      final restored = FinanceData.fromJson({
+        'transactions': <Object?>[],
+        'categories': [
+          {
+            'id': 'expense_food',
+            'name': 'Food & dining',
+            'kind': 'expense',
+            'subcategories': ['Groceries'],
+            'isCustom': false,
+          },
+        ],
+      });
+
+      expect(restored.themeMode, AppThemeMode.system);
+      expect(restored.categories.single.iconKey, 'food');
+      expect(
+        restored.categories.single.iconKeyForSubcategory('Groceries'),
+        'groceries',
+      );
+    });
+
+    test('preserves emoji icon values in category JSON', () {
+      final category = FinanceCategory(
+        id: 'custom_emoji',
+        name: 'Garden',
+        kind: TransactionKind.expense,
+        subcategories: const ['Plants'],
+        iconKey: 'emoji:🪴',
+        subcategoryIconKeys: const {'Plants': 'emoji:🌱'},
+        isCustom: true,
+      );
+
+      final restored = FinanceCategory.fromJson(category.toJson());
+
+      expect(restored.iconKey, 'emoji:🪴');
+      expect(restored.iconKeyForSubcategory('Plants'), 'emoji:🌱');
     });
   });
 
@@ -66,6 +116,7 @@ void main() {
     final preferences = await SharedPreferences.getInstance();
     final store = LocalFinanceStore(preferences);
     final data = FinanceData.initial().copyWith(
+      themeMode: AppThemeMode.light,
       transactions: [
         FinanceTransaction.create(
           kind: TransactionKind.income,
@@ -84,5 +135,6 @@ void main() {
 
     expect(restored.transactions.single.description, 'Payday');
     expect(restored.categories.length, data.categories.length);
+    expect(restored.themeMode, AppThemeMode.light);
   });
 }

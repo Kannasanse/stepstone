@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../models/finance_data.dart';
 import '../services/attachment_storage.dart';
+import '../widgets/category_icon_pack.dart';
 
 class TransactionFormScreen extends StatefulWidget {
   const TransactionFormScreen({
@@ -284,7 +285,17 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
                   .map(
                     (category) => DropdownMenuItem(
                       value: category.id,
-                      child: Text(category.name),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CategoryIconView(
+                            iconKey: category.iconKey,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(category.name),
+                        ],
+                      ),
                     ),
                   )
                   .toList(),
@@ -297,7 +308,21 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
               decoration: const InputDecoration(labelText: 'Subcategory'),
               items: subcategories
                   .map(
-                    (name) => DropdownMenuItem(value: name, child: Text(name)),
+                    (name) => DropdownMenuItem(
+                      value: name,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CategoryIconView(
+                            iconKey:
+                                _selectedCategory!.iconKeyForSubcategory(name),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(name),
+                        ],
+                      ),
+                    ),
                   )
                   .toList(),
               onChanged: (value) => setState(() => _subcategory = value),
@@ -309,16 +334,13 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
               controller: _descriptionController,
               textCapitalization: TextCapitalization.sentences,
               decoration: const InputDecoration(
-                labelText: 'Description',
+                labelText: 'Description (optional)',
                 hintText: 'What was this transaction for?',
               ),
-              validator: (value) => value == null || value.trim().isEmpty
-                  ? 'Add a short description'
-                  : null,
             ),
             const SizedBox(height: 20),
             const Text(
-              'Date & time',
+              'Date & time · defaults to now',
               style: TextStyle(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 8),

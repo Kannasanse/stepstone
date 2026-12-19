@@ -1,12 +1,17 @@
+import 'dart:convert';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models/finance_data.dart';
+import 'services/account_backup_service.dart';
 import 'screens/category_manager_screen.dart';
 import 'screens/transaction_form_screen.dart';
 import 'services/attachment_storage.dart';
+import 'services/finance_csv_importer.dart';
 import 'services/local_finance_store.dart';
 
 void main() {
@@ -24,6 +29,7 @@ class FinanceTrackerApp extends StatefulWidget {
 class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
   late final Future<({FinanceData data, LocalFinanceStore store})> _startup =
       _load();
+  AppThemeMode? _themeModeOverride;
 
   Future<({FinanceData data, LocalFinanceStore store})> _load() async {
     final preferences = await SharedPreferences.getInstance();
@@ -32,60 +38,79 @@ class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    const seedColor = Color(0xFF176B58);
-    return MaterialApp(
-      title: 'Pocket Ledger',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: seedColor,
-          surface: const Color(0xFFF7F8F5),
-        ),
-        scaffoldBackgroundColor: const Color(0xFFF7F8F5),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFFF7F8F5),
-          surfaceTintColor: Colors.transparent,
-          centerTitle: false,
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: Colors.white,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide.none,
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Color(0xFFE7EAE5)),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: seedColor, width: 1.5),
-          ),
-        ),
-      ),
-      home: FutureBuilder<({FinanceData data, LocalFinanceStore store})>(
+  Widget build(BuildContext context) =>
+      FutureBuilder<({FinanceData data, LocalFinanceStore store})>(
         future: _startup,
         builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return _StartupError(message: snapshot.error.toString());
-          }
-          if (!snapshot.hasData) {
-            return const Scaffold(
-              body: Center(child: CircularProgressIndicator()),
-            );
-          }
-          final startup = snapshot.data!;
-          return FinanceHomeScreen(
-            initialData: startup.data,
-            store: startup.store,
+          final themeMode = _themeModeOverride ??
+              snapshot.data?.data.themeMode ??
+              AppThemeMode.system;
+          return MaterialApp(
+            title: 'Talli',
+            debugShowCheckedModeBanner: false,
+            theme: _appTheme(Brightness.light),
+            darkTheme: _appTheme(Brightness.dark),
+            themeMode: _materialThemeMode(themeMode),
+            home: snapshot.hasError
+                ? _StartupError(message: snapshot.error.toString())
+                : !snapshot.hasData
+                    ? const Scaffold(
+                        body: Center(child: CircularProgressIndicator()),
+                      )
+                    : FinanceHomeScreen(
+                        initialData: snapshot.data!.data,
+                        store: snapshot.data!.store,
+                        onThemeModeChanged: (mode) {
+                          setState(() => _themeModeOverride = mode);
+                        },
+                      ),
           );
         },
+      );
+}
+
+ThemeMode _materialThemeMode(AppThemeMode mode) => switch (mode) {
+      AppThemeMode.system => ThemeMode.system,
+      AppThemeMode.light => ThemeMode.light,
+      AppThemeMode.dark => ThemeMode.dark,
+    };
+
+ThemeData _appTheme(Brightness brightness) {
+  const seedColor = Color(0xFF176B58);
+  final isDark = brightness == Brightness.dark;
+  final scheme = ColorScheme.fromSeed(
+    seedColor: seedColor,
+    brightness: brightness,
+    surface: isDark ? const Color(0xFF171B19) : const Color(0xFFF7F8F5),
+  );
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: scheme,
+    scaffoldBackgroundColor:
+        isDark ? const Color(0xFF121614) : const Color(0xFFF7F8F5),
+    appBarTheme: AppBarTheme(
+      backgroundColor:
+          isDark ? const Color(0xFF121614) : const Color(0xFFF7F8F5),
+      surfaceTintColor: Colors.transparent,
+      centerTitle: false,
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: scheme.surfaceContainerLow,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide.none,
       ),
-    );
-  }
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: scheme.outlineVariant),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: seedColor, width: 1.5),
+      ),
+    ),
+  );
 }
 
 class _StartupError extends StatelessWidget {
@@ -120,11 +145,13 @@ class FinanceHomeScreen extends StatefulWidget {
   const FinanceHomeScreen({
     required this.initialData,
     required this.store,
+    required this.onThemeModeChanged,
     super.key,
   });
 
   final FinanceData initialData;
   final LocalFinanceStore store;
+  final ValueChanged<AppThemeMode> onThemeModeChanged;
 
   @override
   State<FinanceHomeScreen> createState() => _FinanceHomeScreenState();
@@ -192,7 +219,9 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete transaction?'),
-        content: Text('“${transaction.description}” will be removed.'),
+        content: Text(
+          '“${transaction.description.trim().isEmpty ? transaction.subcategory : transaction.description}” will be removed.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -228,6 +257,74 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _changeThemeMode(AppThemeMode mode) async {
+    final saved = await _saveData(_data.copyWith(themeMode: mode));
+    if (saved) widget.onThemeModeChanged(mode);
+  }
+
+  Future<void> _importCsv() async {
+    try {
+      final selection = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['csv'],
+        withData: true,
+      );
+      if (selection == null || selection.files.isEmpty || !mounted) return;
+      final bytes = selection.files.single.bytes;
+      if (bytes == null) {
+        throw StateError('The selected CSV file could not be read.');
+      }
+
+      final csv = utf8.decode(bytes);
+      final updated = FinanceCsvImporter.importTransactions(csv, _data);
+      final importedCount =
+          updated.transactions.length - _data.transactions.length;
+      final addedCategories =
+          updated.categories.length - _data.categories.length;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Import $importedCount transactions?'),
+          content: Text(
+            'This will add $importedCount transactions and $addedCategories new categories. Existing entries will remain; duplicate rows are not filtered.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Import'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      final saved = await _saveData(updated);
+      if (saved && mounted) {
+        _showMessage('Imported $importedCount transactions.');
+      }
+    } on CsvImportException catch (error) {
+      if (mounted) _showMessage('CSV import failed: ${error.message}');
+    } on FormatException catch (error) {
+      if (mounted) _showMessage('The CSV file is not valid UTF-8: $error');
+    } catch (error) {
+      if (mounted) _showMessage('Could not import the CSV file: $error');
+    }
+  }
+
+  Future<void> _backupAccount() async {
+    try {
+      final path = await AccountBackupService().save(_data);
+      if (path != null && mounted) {
+        _showMessage('Backup saved to the selected location.');
+      }
+    } catch (error) {
+      if (mounted) _showMessage('Could not save the backup: $error');
+    }
   }
 
   void _showMessage(String message) {
@@ -271,7 +368,7 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Pocket Ledger',
+                    'Talli',
                     style: TextStyle(fontWeight: FontWeight.w800),
                   ),
                   Text(
@@ -307,7 +404,13 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
             onEdit: _openForm,
             onDelete: _deleteTransaction,
           ),
-          _SettingsTab(onManageCategories: _openCategories),
+          _SettingsTab(
+            themeMode: _data.themeMode,
+            onThemeModeChanged: _changeThemeMode,
+            onManageCategories: _openCategories,
+            onImportCsv: _importCsv,
+            onBackupAccount: _backupAccount,
+          ),
         ],
       ),
       bottomNavigationBar: SafeArea(
@@ -315,7 +418,7 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
         minimum: const EdgeInsets.fromLTRB(18, 0, 18, 12),
         child: Container(
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: Theme.of(context).colorScheme.surface,
             borderRadius: BorderRadius.circular(24),
             boxShadow: [
               BoxShadow(
@@ -330,8 +433,8 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
             child: NavigationBar(
               height: 72,
               elevation: 0,
-              backgroundColor: Colors.white,
-              indicatorColor: const Color(0xFFE2F0E8),
+              backgroundColor: Theme.of(context).colorScheme.surface,
+              indicatorColor: Theme.of(context).colorScheme.secondaryContainer,
               selectedIndex: _selectedIndex,
               labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
               onDestinationSelected: (index) {
@@ -531,9 +634,19 @@ class _TransactionsTab extends StatelessWidget {
 }
 
 class _SettingsTab extends StatelessWidget {
-  const _SettingsTab({required this.onManageCategories});
+  const _SettingsTab({
+    required this.themeMode,
+    required this.onThemeModeChanged,
+    required this.onManageCategories,
+    required this.onImportCsv,
+    required this.onBackupAccount,
+  });
 
+  final AppThemeMode themeMode;
+  final ValueChanged<AppThemeMode> onThemeModeChanged;
   final VoidCallback onManageCategories;
+  final VoidCallback onImportCsv;
+  final VoidCallback onBackupAccount;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -546,11 +659,150 @@ class _SettingsTab extends StatelessWidget {
             ),
             const SizedBox(height: 14),
             Card(
-              color: Colors.white,
+              color: Theme.of(context).colorScheme.surface,
               elevation: 0,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(18),
-                side: const BorderSide(color: Color(0xFFE7EAE5)),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Account backup',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Save a JSON backup using Android’s file picker. Choose Google Drive as the destination; Google handles sign-in.',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: FilledButton.icon(
+                        onPressed: onBackupAccount,
+                        icon: const Icon(Icons.cloud_upload_outlined),
+                        label: const Text('Back up now'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: Theme.of(context).colorScheme.surface,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Import transactions',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Import a CSV with Date, Type, Amount, Category, and Subcategory columns. Description and Time are optional.',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: OutlinedButton.icon(
+                        onPressed: onImportCsv,
+                        icon: const Icon(Icons.upload_file_outlined),
+                        label: const Text('Import CSV'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: Theme.of(context).colorScheme.surface,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Appearance',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      'System follows your device setting.',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<AppThemeMode>(
+                        segments: const [
+                          ButtonSegment(
+                            value: AppThemeMode.system,
+                            label: Text('System'),
+                            icon: Icon(Icons.settings_suggest_outlined),
+                          ),
+                          ButtonSegment(
+                            value: AppThemeMode.light,
+                            label: Text('Light'),
+                            icon: Icon(Icons.light_mode_outlined),
+                          ),
+                          ButtonSegment(
+                            value: AppThemeMode.dark,
+                            label: Text('Dark'),
+                            icon: Icon(Icons.dark_mode_outlined),
+                          ),
+                        ],
+                        selected: {themeMode},
+                        onSelectionChanged: (selection) =>
+                            onThemeModeChanged(selection.first),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: Theme.of(context).colorScheme.surface,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
               ),
               child: ListTile(
                 contentPadding:
@@ -559,12 +811,12 @@ class _SettingsTab extends StatelessWidget {
                   width: 44,
                   height: 44,
                   decoration: BoxDecoration(
-                    color: const Color(0xFFE6F0EA),
+                    color: Theme.of(context).colorScheme.secondaryContainer,
                     borderRadius: BorderRadius.circular(14),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.category_outlined,
-                    color: Color(0xFF176B58),
+                    color: Theme.of(context).colorScheme.onSecondaryContainer,
                   ),
                 ),
                 title: const Text(
@@ -580,13 +832,16 @@ class _SettingsTab extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
-                color: const Color(0xFFEAF2ED),
+                color: Theme.of(context).colorScheme.secondaryContainer,
                 borderRadius: BorderRadius.circular(18),
               ),
-              child: const Row(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.lock_outline, color: Color(0xFF176B58)),
+                  Icon(
+                    Icons.lock_outline,
+                    color: Theme.of(context).colorScheme.onSecondaryContainer,
+                  ),
                   SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -594,12 +849,21 @@ class _SettingsTab extends StatelessWidget {
                       children: [
                         Text(
                           'Private by design',
-                          style: TextStyle(fontWeight: FontWeight.w800),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSecondaryContainer,
+                          ),
                         ),
                         SizedBox(height: 4),
                         Text(
                           'Your transactions and attachments are stored on this device.',
-                          style: TextStyle(color: Color(0xFF5D6A62)),
+                          style: TextStyle(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSecondaryContainer,
+                          ),
                         ),
                       ],
                     ),
@@ -739,17 +1003,22 @@ class _FilterChip extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
-            color: selected ? const Color(0xFF176B58) : Colors.white,
+            color: selected
+                ? Theme.of(context).colorScheme.primary
+                : Theme.of(context).colorScheme.surface,
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
-              color:
-                  selected ? const Color(0xFF176B58) : const Color(0xFFE7EAE5),
+              color: selected
+                  ? Theme.of(context).colorScheme.primary
+                  : Theme.of(context).colorScheme.outlineVariant,
             ),
           ),
           child: Text(
             label,
             style: TextStyle(
-              color: selected ? Colors.white : const Color(0xFF545B57),
+              color: selected
+                  ? Theme.of(context).colorScheme.onPrimary
+                  : Theme.of(context).colorScheme.onSurfaceVariant,
               fontSize: 12,
               fontWeight: FontWeight.w700,
             ),
@@ -776,10 +1045,13 @@ class _TransactionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isIncome = transaction.kind == TransactionKind.income;
-    final color = isIncome ? const Color(0xFF267956) : const Color(0xFF353D39);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final amountColor = isIncome
+        ? (isDark ? const Color(0xFF81C784) : const Color(0xFF1B7F45))
+        : (isDark ? const Color(0xFFEF9A9A) : const Color(0xFFC62828));
 
     return Material(
-      color: Colors.white,
+      color: Theme.of(context).colorScheme.surface,
       borderRadius: BorderRadius.circular(18),
       child: InkWell(
         borderRadius: BorderRadius.circular(18),
@@ -793,15 +1065,15 @@ class _TransactionTile extends StatelessWidget {
                 height: 44,
                 decoration: BoxDecoration(
                   color: isIncome
-                      ? const Color(0xFFE5F3EA)
-                      : const Color(0xFFF0F1EE),
+                      ? Theme.of(context).colorScheme.secondaryContainer
+                      : Theme.of(context).colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: Icon(
                   isIncome
                       ? Icons.south_west_rounded
                       : Icons.north_east_rounded,
-                  color: color,
+                  color: amountColor,
                   size: 21,
                 ),
               ),
@@ -811,7 +1083,9 @@ class _TransactionTile extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      transaction.description,
+                      transaction.description.trim().isEmpty
+                          ? transaction.subcategory
+                          : transaction.description,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontWeight: FontWeight.w700),
@@ -821,16 +1095,16 @@ class _TransactionTile extends StatelessWidget {
                       '${category?.name ?? 'Category'} · ${transaction.subcategory}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xFF707772),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                         fontSize: 12,
                       ),
                     ),
                     const SizedBox(height: 3),
                     Text(
                       '${_dateLabel(transaction.occurredAt)}${transaction.attachments.isEmpty ? '' : ' · ${transaction.attachments.length} attachment${transaction.attachments.length == 1 ? '' : 's'}'}',
-                      style: const TextStyle(
-                        color: Color(0xFF858B87),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                         fontSize: 11,
                       ),
                     ),
@@ -843,7 +1117,10 @@ class _TransactionTile extends StatelessWidget {
                 children: [
                   Text(
                     '${isIncome ? '+' : '−'}${currency(transaction.amount)}',
-                    style: TextStyle(color: color, fontWeight: FontWeight.w800),
+                    style: TextStyle(
+                      color: amountColor,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                   PopupMenuButton<String>(
                     tooltip: 'Transaction options',
@@ -883,14 +1160,14 @@ class _EmptyState extends StatelessWidget {
               Container(
                 width: 76,
                 height: 76,
-                decoration: const BoxDecoration(
-                  color: Color(0xFFE6F0EA),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.secondaryContainer,
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(
+                child: Icon(
                   Icons.account_balance_wallet_outlined,
                   size: 34,
-                  color: Color(0xFF176B58),
+                  color: Theme.of(context).colorScheme.onSecondaryContainer,
                 ),
               ),
               const SizedBox(height: 18),
@@ -908,7 +1185,9 @@ class _EmptyState extends StatelessWidget {
                     ? 'Try another filter to see your transactions.'
                     : 'Add your first transaction and keep your money in view.',
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Color(0xFF737A75)),
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ],
           ),
