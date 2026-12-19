@@ -1,0 +1,715 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'models/finance_data.dart';
+import 'screens/category_manager_screen.dart';
+import 'screens/transaction_form_screen.dart';
+import 'services/attachment_storage.dart';
+import 'services/local_finance_store.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const FinanceTrackerApp());
+}
+
+class FinanceTrackerApp extends StatefulWidget {
+  const FinanceTrackerApp({super.key});
+
+  @override
+  State<FinanceTrackerApp> createState() => _FinanceTrackerAppState();
+}
+
+class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
+  late final Future<({FinanceData data, LocalFinanceStore store})> _startup =
+      _load();
+
+  Future<({FinanceData data, LocalFinanceStore store})> _load() async {
+    final preferences = await SharedPreferences.getInstance();
+    final store = LocalFinanceStore(preferences);
+    return (data: await store.load(), store: store);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const seedColor = Color(0xFF176B58);
+    return MaterialApp(
+      title: 'Pocket Ledger',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: seedColor,
+          surface: const Color(0xFFF7F8F5),
+        ),
+        scaffoldBackgroundColor: const Color(0xFFF7F8F5),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Color(0xFFF7F8F5),
+          surfaceTintColor: Colors.transparent,
+          centerTitle: false,
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: Colors.white,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide.none,
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: Color(0xFFE7EAE5)),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: seedColor, width: 1.5),
+          ),
+        ),
+      ),
+      home: FutureBuilder<({FinanceData data, LocalFinanceStore store})>(
+        future: _startup,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return _StartupError(message: snapshot.error.toString());
+          }
+          if (!snapshot.hasData) {
+            return const Scaffold(
+              body: Center(child: CircularProgressIndicator()),
+            );
+          }
+          final startup = snapshot.data!;
+          return FinanceHomeScreen(
+            initialData: startup.data,
+            store: startup.store,
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _StartupError extends StatelessWidget {
+  const _StartupError({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.error_outline, size: 44),
+                const SizedBox(height: 12),
+                const Text(
+                  'Could not open your finance data',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Text(message, textAlign: TextAlign.center),
+              ],
+            ),
+          ),
+        ),
+      );
+}
+
+class FinanceHomeScreen extends StatefulWidget {
+  const FinanceHomeScreen({
+    required this.initialData,
+    required this.store,
+    super.key,
+  });
+
+  final FinanceData initialData;
+  final LocalFinanceStore store;
+
+  @override
+  State<FinanceHomeScreen> createState() => _FinanceHomeScreenState();
+}
+
+class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
+  late FinanceData _data = widget.initialData;
+  TransactionKind? _filter;
+  bool _saving = false;
+
+  Future<bool> _saveData(FinanceData next) async {
+    if (_saving) return false;
+    setState(() => _saving = true);
+    try {
+      await widget.store.save(next);
+      if (mounted) setState(() => _data = next);
+      return true;
+    } catch (error) {
+      if (mounted) _showMessage('Could not save your changes: $error');
+      return false;
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _openForm([FinanceTransaction? transaction]) async {
+    final result = await Navigator.of(context).push<FinanceTransaction>(
+      MaterialPageRoute(
+        builder: (_) => TransactionFormScreen(
+          categories: _data.categories,
+          existing: transaction,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    final transactions = [..._data.transactions];
+    final index = transactions.indexWhere((item) => item.id == result.id);
+    if (index < 0) {
+      transactions.add(result);
+    } else {
+      transactions[index] = result;
+    }
+    FinanceTransaction? previous;
+    for (final item in _data.transactions) {
+      if (item.id == result.id) {
+        previous = item;
+        break;
+      }
+    }
+    final saved = await _saveData(_data.copyWith(transactions: transactions));
+    if (saved && previous != null) {
+      final retainedPaths = result.attachments.map((item) => item.path).toSet();
+      await _deleteAttachments(
+        previous.attachments
+            .where((item) => !retainedPaths.contains(item.path))
+            .toList(),
+      );
+    }
+  }
+
+  Future<void> _deleteTransaction(FinanceTransaction transaction) async {
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete transaction?'),
+        content: Text('“${transaction.description}” will be removed.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (shouldDelete != true) return;
+
+    final saved = await _saveData(
+      _data.copyWith(
+        transactions: _data.transactions
+            .where((item) => item.id != transaction.id)
+            .toList(),
+      ),
+    );
+    if (saved) await _deleteAttachments(transaction.attachments);
+  }
+
+  Future<void> _openCategories() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => CategoryManagerScreen(
+          categories: _data.categories,
+          onChanged: (categories) {
+            _saveData(_data.copyWith(categories: categories));
+          },
+        ),
+      ),
+    );
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _deleteAttachments(List<AttachmentRef> attachments) async {
+    final storage = AttachmentStorage();
+    for (final attachment in attachments) {
+      try {
+        await storage.delete(attachment);
+      } catch (error) {
+        if (mounted) {
+          _showMessage('Could not remove ${attachment.name}: $error');
+        }
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final currency = _currency;
+    final income = _data.transactions
+        .where((item) => item.kind == TransactionKind.income)
+        .fold<double>(0, (total, item) => total + item.amount);
+    final expenses = _data.transactions
+        .where((item) => item.kind == TransactionKind.expense)
+        .fold<double>(0, (total, item) => total + item.amount);
+    final transactions = _data.transactions
+        .where((item) => _filter == null || item.kind == _filter)
+        .toList()
+      ..sort((a, b) => b.occurredAt.compareTo(a.occurredAt));
+    final categoriesById = {
+      for (final category in _data.categories) category.id: category,
+    };
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Pocket Ledger',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+            Text(
+              'Your money, in perspective',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w400),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Manage categories',
+            onPressed: _openCategories,
+            icon: const Icon(Icons.category_outlined),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+              child: _OverviewCard(
+                balance: income - expenses,
+                income: income,
+                expenses: expenses,
+                currency: currency,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Transactions',
+                      style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  _FilterChip(
+                    label: 'All',
+                    selected: _filter == null,
+                    onTap: () => setState(() => _filter = null),
+                  ),
+                  const SizedBox(width: 6),
+                  _FilterChip(
+                    label: 'Out',
+                    selected: _filter == TransactionKind.expense,
+                    onTap: () =>
+                        setState(() => _filter = TransactionKind.expense),
+                  ),
+                  const SizedBox(width: 6),
+                  _FilterChip(
+                    label: 'In',
+                    selected: _filter == TransactionKind.income,
+                    onTap: () =>
+                        setState(() => _filter = TransactionKind.income),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: transactions.isEmpty
+                  ? _EmptyState(
+                      hasTransactions: _data.transactions.isNotEmpty,
+                      onAdd: () => _openForm(),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 100),
+                      itemCount: transactions.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (context, index) {
+                        final transaction = transactions[index];
+                        return _TransactionTile(
+                          transaction: transaction,
+                          category: categoriesById[transaction.categoryId],
+                          currency: currency,
+                          onTap: () => _openForm(transaction),
+                          onDelete: () => _deleteTransaction(transaction),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _saving ? null : () => _openForm(),
+        icon: const Icon(Icons.add),
+        label: const Text('Add transaction'),
+      ),
+    );
+  }
+
+  String _currency(double value) => _formatCurrency(value);
+}
+
+String _formatCurrency(double amount) => NumberFormat.currency(
+      locale: 'en_IN',
+      symbol: '₹',
+      decimalDigits: 2,
+    ).format(amount);
+
+class _OverviewCard extends StatelessWidget {
+  const _OverviewCard({
+    required this.balance,
+    required this.income,
+    required this.expenses,
+    required this.currency,
+  });
+
+  final double balance;
+  final double income;
+  final double expenses;
+  final String Function(double) currency;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: const Color(0xFF173F35),
+          borderRadius: BorderRadius.circular(24),
+          gradient: const LinearGradient(
+            colors: [Color(0xFF173F35), Color(0xFF236A57)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'NET BALANCE',
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: .72),
+                fontSize: 11,
+                letterSpacing: 1.4,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              currency(balance),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 31,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -.5,
+              ),
+            ),
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Expanded(
+                  child: _BalanceStat(
+                    label: 'Income',
+                    amount: currency(income),
+                    icon: Icons.south_west_rounded,
+                  ),
+                ),
+                Expanded(
+                  child: _BalanceStat(
+                    label: 'Expenses',
+                    amount: currency(expenses),
+                    icon: Icons.north_east_rounded,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+}
+
+class _BalanceStat extends StatelessWidget {
+  const _BalanceStat({
+    required this.label,
+    required this.amount,
+    required this.icon,
+  });
+
+  final String label;
+  final String amount;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        children: [
+          Icon(icon, color: Colors.white70, size: 18),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: const TextStyle(color: Colors.white70)),
+                Text(
+                  amount,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+}
+
+class _FilterChip extends StatelessWidget {
+  const _FilterChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            color: selected ? const Color(0xFF176B58) : Colors.white,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color:
+                  selected ? const Color(0xFF176B58) : const Color(0xFFE7EAE5),
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? Colors.white : const Color(0xFF545B57),
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      );
+}
+
+class _TransactionTile extends StatelessWidget {
+  const _TransactionTile({
+    required this.transaction,
+    required this.category,
+    required this.currency,
+    required this.onTap,
+    required this.onDelete,
+  });
+
+  final FinanceTransaction transaction;
+  final FinanceCategory? category;
+  final String Function(double) currency;
+  final VoidCallback onTap;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final isIncome = transaction.kind == TransactionKind.income;
+    final color = isIncome ? const Color(0xFF267956) : const Color(0xFF353D39);
+
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: isIncome
+                      ? const Color(0xFFE5F3EA)
+                      : const Color(0xFFF0F1EE),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  isIncome
+                      ? Icons.south_west_rounded
+                      : Icons.north_east_rounded,
+                  color: color,
+                  size: 21,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      transaction.description,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${category?.name ?? 'Category'} · ${transaction.subcategory}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF707772),
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${_dateLabel(transaction.occurredAt)}${transaction.attachments.isEmpty ? '' : ' · ${transaction.attachments.length} attachment${transaction.attachments.length == 1 ? '' : 's'}'}',
+                      style: const TextStyle(
+                        color: Color(0xFF858B87),
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    '${isIncome ? '+' : '−'}${currency(transaction.amount)}',
+                    style: TextStyle(color: color, fontWeight: FontWeight.w800),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: 'Transaction options',
+                    padding: EdgeInsets.zero,
+                    iconSize: 20,
+                    onSelected: (value) {
+                      if (value == 'edit') onTap();
+                      if (value == 'delete') onDelete();
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'edit', child: Text('Edit')),
+                      PopupMenuItem(value: 'delete', child: Text('Delete')),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({required this.hasTransactions, required this.onAdd});
+
+  final bool hasTransactions;
+  final VoidCallback onAdd;
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 76,
+                height: 76,
+                decoration: const BoxDecoration(
+                  color: Color(0xFFE6F0EA),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.account_balance_wallet_outlined,
+                  size: 34,
+                  color: Color(0xFF176B58),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                hasTransactions
+                    ? 'Nothing in this filter'
+                    : 'A clearer view starts here',
+                textAlign: TextAlign.center,
+                style:
+                    const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                hasTransactions
+                    ? 'Try another filter to see your transactions.'
+                    : 'Add your first transaction and keep your money in view.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Color(0xFF737A75)),
+              ),
+              if (!hasTransactions) ...[
+                const SizedBox(height: 18),
+                FilledButton.icon(
+                  onPressed: onAdd,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add transaction'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+}
+
+String _dateLabel(DateTime date) {
+  final local = date.toLocal();
+  final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
+  final minute = local.minute.toString().padLeft(2, '0');
+  final period = local.hour < 12 ? 'AM' : 'PM';
+  return '${local.day} ${_monthShort(local.month)} · $hour:$minute $period';
+}
+
+String _monthShort(int month) => const [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ][month - 1];
