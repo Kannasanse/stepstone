@@ -5,6 +5,7 @@ import 'package:finance_tracker/models/finance_data.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -22,6 +23,217 @@ void main() {
     expect(find.text('Make your ledger yours'), findsNothing);
     expect(find.text('Transactions'), findsOneWidget);
     expect(find.text('Add transaction'), findsWidgets);
+  });
+
+  testWidgets('dashboard range picker applies the selected month', (
+    tester,
+  ) async {
+    final now = DateTime.now();
+    final transaction = FinanceTransaction.create(
+      kind: TransactionKind.income,
+      amount: 125,
+      categoryId: 'income_work',
+      subcategory: 'Salary',
+      description: 'Payday',
+      occurredAt: now,
+      attachments: const [],
+    );
+    final previousMonthTransaction = FinanceTransaction.create(
+      kind: TransactionKind.expense,
+      amount: 300,
+      categoryId: 'expense_home',
+      subcategory: 'Rent',
+      description: 'Previous month rent',
+      occurredAt: DateTime(now.year, now.month - 1, 15),
+      attachments: const [],
+    );
+    final data = FinanceData(
+      transactions: [transaction, previousMonthTransaction],
+      categories: FinanceData.defaultCategories(),
+    );
+    SharedPreferences.setMockInitialValues({
+      'finance_tracker_data_v1': jsonEncode(data.toJson()),
+    });
+
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Choose dashboard time range'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Overall'), findsWidgets);
+    expect(find.text('Weekly'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Monthly'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('dashboard-month')), findsOneWidget);
+    await tester.tap(find.text('Apply range'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text(DateFormat('MMMM yyyy').format(now).toUpperCase()),
+      findsOneWidget,
+    );
+    final categoryChart = find.byKey(
+      const ValueKey('category-doughnut-chart'),
+    );
+    await tester.drag(
+      find.byKey(const ValueKey('dashboard-list')),
+      const Offset(0, -650),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: categoryChart,
+        matching: find.text('₹125.00'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: categoryChart,
+        matching: find.text('₹300.00'),
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('dashboard widgets reorder and save their layout',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(900, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+
+    final handle = find.byKey(const ValueKey('dashboard-drag-handle-0'));
+    final upcoming = find.byKey(
+      const ValueKey('dashboard-widget-upcoming'),
+    );
+    expect(handle, findsOneWidget);
+    expect(upcoming, findsOneWidget);
+    await tester.drag(handle, const Offset(0, 500));
+    await tester.pumpAndSettle();
+
+    final preferences = await SharedPreferences.getInstance();
+    expect(
+      preferences.getStringList('dashboard_widget_order_v1'),
+      ['upcoming', 'overview', 'activity', 'chart'],
+    );
+  });
+
+  testWidgets('dashboard category filters also limit activity and balance', (
+    tester,
+  ) async {
+    final today = DateTime.now();
+    final data = FinanceData(
+      transactions: [
+        FinanceTransaction.create(
+          kind: TransactionKind.expense,
+          amount: 75,
+          categoryId: 'expense_food',
+          subcategory: 'Groceries',
+          description: 'Market purchase',
+          occurredAt: today,
+          attachments: const [],
+        ),
+        FinanceTransaction.create(
+          kind: TransactionKind.expense,
+          amount: 25,
+          categoryId: 'expense_home',
+          subcategory: 'Rent',
+          description: 'Apartment rent',
+          occurredAt: today,
+          attachments: const [],
+        ),
+      ],
+      categories: FinanceData.defaultCategories(),
+    );
+    SharedPreferences.setMockInitialValues({
+      'finance_tracker_data_v1': jsonEncode(data.toJson()),
+    });
+
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+    final initialBalance = tester
+        .widget<Text>(find.byKey(const ValueKey('dashboard-net-balance')))
+        .data;
+    final foodFilter = find.byKey(
+      const ValueKey('category-filter-expense_food'),
+    );
+    await tester.drag(
+      find.byKey(const ValueKey('dashboard-list')),
+      const Offset(0, -600),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(foodFilter);
+    await tester.tap(foodFilter);
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byKey(const ValueKey('dashboard-list')),
+      const Offset(0, 1200),
+    );
+    await tester.pumpAndSettle();
+    final filteredBalance = tester
+        .widget<Text>(find.byKey(const ValueKey('dashboard-net-balance')))
+        .data;
+
+    expect(filteredBalance, isNot(initialBalance));
+    expect(find.text('Market purchase'), findsOneWidget);
+    expect(find.text('Apartment rent'), findsNothing);
+  });
+
+  testWidgets('dashboard shows the total and next five upcoming payments', (
+    tester,
+  ) async {
+    final today = DateTime.now();
+    final payments = [
+      for (var index = 0; index < 6; index++)
+        FinanceScheduledPayment(
+          id: 'upcoming-$index',
+          title: 'Payment $index',
+          amount: (index + 10).toDouble(),
+          categoryId: 'expense_home',
+          subcategory: 'Utilities',
+          recurrence: ScheduledPaymentRecurrence.oneTime,
+          startDate: DateTime(today.year, today.month, today.day + index + 1),
+          nextDueDate: DateTime(today.year, today.month, today.day + index + 1),
+        ),
+    ];
+    final data = FinanceData(
+      transactions: const [],
+      categories: FinanceData.defaultCategories(),
+      scheduledPayments: payments,
+    );
+    SharedPreferences.setMockInitialValues({
+      'finance_tracker_data_v1': jsonEncode(data.toJson()),
+    });
+
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('dashboard-upcoming-total')))
+          .data,
+      '₹75.00',
+    );
+    final upcomingCard = find.byKey(
+      const ValueKey('upcoming-payments-widget'),
+    );
+    await tester.drag(
+      find.byKey(const ValueKey('dashboard-list')),
+      const Offset(0, -600),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: upcomingCard, matching: find.byType(ListTile)),
+      findsNWidgets(5),
+    );
+    expect(
+      find.byKey(const ValueKey('upcoming-payment-upcoming-5')),
+      findsNothing,
+    );
   });
 
   testWidgets('transaction rows use the selected subcategory icon', (
@@ -71,6 +283,11 @@ void main() {
     await _scrollSettings(tester);
     await tester.ensureVisible(find.text('Manage categories'));
     expect(find.text('Manage categories'), findsOneWidget);
+    expect(find.text('Private by design'), findsNothing);
+    await tester.drag(find.byType(ListView).last, const Offset(0, 1000));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Account backup'));
+    expect(find.textContaining('Google Drive'), findsNothing);
 
     await tester.tap(find.text('Dashboard').last);
     await tester.pumpAndSettle();
@@ -167,6 +384,10 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
+      find.byKey(const ValueKey('loan-name')),
+      'Home loan',
+    );
+    await tester.enterText(
         find.byKey(const ValueKey('loan-principal')), '100000');
     await tester.enterText(
       find.byKey(const ValueKey('loan-interest-rate')),
@@ -182,8 +403,111 @@ void main() {
     await tester.tap(find.text('Save loan'));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Loan 1'), findsOneWidget);
+    expect(find.textContaining('Home loan'), findsOneWidget);
     expect(find.textContaining('12.0% p.a.'), findsOneWidget);
+
+    await tester.tap(find.textContaining('Home loan'));
+    await tester.pumpAndSettle();
+    expect(find.text('Loan summary'), findsOneWidget);
+    await tester.tap(find.byTooltip('Edit loan'));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit loan'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('loan-name')),
+      'Updated home loan',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('loan-description')),
+      'Primary residence',
+    );
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).last, const Offset(0, -1500));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('save-loan')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Updated home loan'), findsOneWidget);
+    expect(find.textContaining('Primary residence'), findsOneWidget);
+
+    await tester.tap(find.textContaining('Updated home loan'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Edit loan'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).last, const Offset(0, -1000));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('add-preclosure')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('preclosure-amount')),
+      '10000',
+    );
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Reduce EMI'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('EMI reduced by'), findsOneWidget);
+    expect(find.textContaining('Total interest savings'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('save-preclosure')));
+    await tester.pumpAndSettle();
+
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).last, const Offset(0, -1500));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('save-loan')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Updated home loan'));
+    await tester.pumpAndSettle();
+    expect(find.text('Loan summary'), findsOneWidget);
+    expect(find.text('Preclosures'), findsOneWidget);
+    expect(find.textContaining('₹90,000.00'), findsOneWidget);
+  });
+
+  testWidgets('scheduled payments are reviewed before becoming transactions',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Settings').last);
+    await tester.pumpAndSettle();
+    await _scrollSettings(tester, distance: 300);
+    await tester.ensureVisible(find.text('Scheduled payments'));
+    await tester.tap(find.text('Scheduled payments'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add payment'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const ValueKey('scheduled-payment-title')),
+      'Internet service',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('scheduled-payment-amount')),
+      '45',
+    );
+    await tester.drag(find.byType(ListView).last, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add scheduled payment'));
+    await tester.pumpAndSettle();
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Transactions').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Scheduled payment drafts'), findsOneWidget);
+    expect(find.text('Internet service'), findsOneWidget);
+    await tester.tap(find.text('Review').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Review payment'), findsOneWidget);
+    await tester.drag(find.byType(ListView).last, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    expect(find.text('Confirm payment'), findsOneWidget);
+    await tester.tap(find.text('Confirm payment'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Scheduled payment drafts'), findsNothing);
+    expect(find.text('Internet service'), findsOneWidget);
   });
 
   testWidgets('EMI drafts enter the ledger only after user confirmation', (
@@ -209,14 +533,58 @@ void main() {
 
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
-    expect(find.text('EMI drafts to review'), findsOneWidget);
+    expect(find.text('EMI drafts to review'), findsNothing);
     expect(find.text('Loan EMI'), findsNothing);
 
-    await tester.tap(find.text('Save'));
+    await tester.tap(find.text('Transactions').last);
+    await tester.pumpAndSettle();
+    expect(find.text('EMI drafts to review'), findsOneWidget);
+    expect(find.text('Loan EMI'), findsOneWidget);
+    await tester.tap(find.text('Save').first);
     await tester.pumpAndSettle();
 
     expect(find.text('EMI drafts to review'), findsNothing);
     expect(find.text('Loan EMI'), findsOneWidget);
+  });
+
+  testWidgets('does not confirm an EMI that would overpay a preclosed loan', (
+    tester,
+  ) async {
+    final loan = FinanceLoan(
+      id: 'loan-with-preclosure',
+      principal: 12000,
+      annualInterestRate: 0,
+      tenureMonths: 12,
+      startDate: DateTime(2026, 1, 1),
+      firstEmiDate: DateTime(2026, 2, 1),
+      preclosures: [
+        LoanPreclosure(
+          id: 'preclosure-after-pending-emi',
+          amount: 11500,
+          date: DateTime(2026, 2, 15),
+          adjustment: PreclosureAdjustment.reduceTenure,
+        ),
+      ],
+    );
+    final data = FinanceData(
+      transactions: const [],
+      categories: FinanceData.defaultCategories(),
+      loans: [loan],
+    );
+    SharedPreferences.setMockInitialValues({
+      'finance_tracker_data_v1': jsonEncode(data.toJson()),
+    });
+
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Transactions').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('EMI drafts to review'), findsOneWidget);
+    expect(find.textContaining('conflicts with a saved preclosure'),
+        findsOneWidget);
   });
 
   testWidgets('income amounts are green and expense amounts are red', (
@@ -225,10 +593,13 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
-
     await tester.tap(find.byTooltip('Add transaction'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextFormField).first, '42.50');
+    await tester.enterText(
+      find.byKey(const ValueKey('transaction-title')),
+      'Expense title',
+    );
     await tester.drag(find.byType(ListView), const Offset(0, -600));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save transaction'));
@@ -239,6 +610,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Income'));
     await tester.enterText(find.byType(TextFormField).first, '8.00');
+    await tester.enterText(
+      find.byKey(const ValueKey('transaction-title')),
+      'Income title',
+    );
     await tester.drag(find.byType(ListView), const Offset(0, -600));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save transaction'));
@@ -246,7 +621,7 @@ void main() {
     expect(_amountHasColor(tester, '8.00', const Color(0xFF1B7F45)), isTrue);
   });
 
-  testWidgets('description is optional and empty entries use a useful title', (
+  testWidgets('transaction title is required before saving', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
@@ -261,8 +636,21 @@ void main() {
     await tester.tap(find.text('Save transaction'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Groceries'), findsOneWidget);
-    expect(find.text('Add a short description'), findsNothing);
+    expect(find.text('Enter a title'), findsOneWidget);
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('transaction-title')),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('transaction-title')),
+      'Weekly groceries',
+    );
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save transaction'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Weekly groceries'), findsOneWidget);
+    expect(find.textContaining('Groceries'), findsOneWidget);
   });
 
   testWidgets(

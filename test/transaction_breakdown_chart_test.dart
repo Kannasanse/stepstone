@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('selecting a category drills into subcategory totals', (
+  testWidgets('category filters are multi-select toggles without checkmarks', (
     tester,
   ) async {
     final transactions = [
@@ -21,14 +21,92 @@ void main() {
       ),
       _transaction(categoryId: 'expense_home', subcategory: 'Rent', amount: 50),
     ];
+    final selected = <String>{};
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) => Scaffold(
+            body: SingleChildScrollView(
+              child: TransactionBreakdownChart(
+                transactions: transactions
+                    .where(
+                      (transaction) =>
+                          selected.isEmpty ||
+                          selected.contains(transaction.categoryId),
+                    )
+                    .toList(),
+                categories: FinanceData.defaultCategories(),
+                availableCategoryIds: {'expense_food', 'expense_home'},
+                currency: (amount) => '₹${amount.toStringAsFixed(2)}',
+                selectedCategoryIds: selected,
+                onCategoryToggled: (id) {
+                  setState(() {
+                    if (!selected.add(id)) selected.remove(id);
+                  });
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byKey(const ValueKey('subcategory-doughnut-chart')),
+        findsOneWidget);
+    expect(find.text('Tap or drag across a ring'), findsNothing);
+
+    final foodFilter = find.byKey(
+      const ValueKey('category-filter-expense_food'),
+    );
+    expect(tester.widget<FilterChip>(foodFilter).showCheckmark, isFalse);
+    await tester.tap(foodFilter);
+    await tester.pumpAndSettle();
+    expect(selected, {'expense_food'});
+    expect(tester.widget<FilterChip>(foodFilter).selected, isTrue);
+
+    final homeFilter = find.byKey(
+      const ValueKey('category-filter-expense_home'),
+    );
+    await tester.tap(homeFilter);
+    await tester.pumpAndSettle();
+    expect(selected, {'expense_food', 'expense_home'});
+    expect(tester.widget<FilterChip>(homeFilter).selected, isTrue);
+
+    await tester.tap(foodFilter);
+    await tester.pumpAndSettle();
+    expect(selected, {'expense_home'});
+    expect(tester.widget<FilterChip>(foodFilter).selected, isFalse);
+  });
+
+  testWidgets(
+      'category filters hide unused categories and show distinct colors',
+      (tester) async {
+    final categories = FinanceData.defaultCategories();
+    final availableCategoryIds = {'expense_food', 'expense_home'};
+
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: SingleChildScrollView(
             child: TransactionBreakdownChart(
-              transactions: transactions,
-              categories: FinanceData.defaultCategories(),
+              transactions: [
+                _transaction(
+                  categoryId: 'expense_food',
+                  subcategory: 'Groceries',
+                  amount: 75,
+                ),
+                _transaction(
+                  categoryId: 'expense_home',
+                  subcategory: 'Rent',
+                  amount: 50,
+                ),
+              ],
+              categories: categories,
+              availableCategoryIds: availableCategoryIds,
               currency: (amount) => '₹${amount.toStringAsFixed(2)}',
+              selectedCategoryIds: const {},
+              onCategoryToggled: (_) {},
             ),
           ),
         ),
@@ -36,38 +114,22 @@ void main() {
     );
 
     expect(
-      find.byKey(const ValueKey('category-doughnut-chart')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey('subcategory-doughnut-chart')),
+      find.byKey(const ValueKey('category-filter-expense_transport')),
       findsNothing,
     );
-
-    final pieRect = tester.getRect(
-      find.byKey(const ValueKey('category-doughnut-chart')),
+    final foodAvatar = tester.widget<CircleAvatar>(
+      find.descendant(
+        of: find.byKey(const ValueKey('category-filter-expense_food')),
+        matching: find.byType(CircleAvatar),
+      ),
     );
-    await tester.tapAt(pieRect.center);
-    await tester.pumpAndSettle();
-    expect(
-        find.byKey(const ValueKey('category-selection-detail')), findsNothing);
-
-    await tester.tapAt(Offset(pieRect.center.dx, pieRect.center.dy - 108));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Food & dining · ₹100.00 · 66.7%'), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('subcategory-doughnut-chart')),
-      findsOneWidget,
+    final homeAvatar = tester.widget<CircleAvatar>(
+      find.descendant(
+        of: find.byKey(const ValueKey('category-filter-expense_home')),
+        matching: find.byType(CircleAvatar),
+      ),
     );
-
-    final groceriesChip = find.byKey(
-      const ValueKey('subcategory-slice-Groceries'),
-    );
-    await tester.ensureVisible(groceriesChip);
-    await tester.tap(groceriesChip);
-    await tester.pumpAndSettle();
-    expect(find.text('Groceries · ₹75.00 · 75.0%'), findsOneWidget);
+    expect(foodAvatar.backgroundColor, isNot(homeAvatar.backgroundColor));
   });
 }
 
@@ -81,7 +143,7 @@ FinanceTransaction _transaction({
       amount: amount,
       categoryId: categoryId,
       subcategory: subcategory,
-      description: '',
+      description: 'Test title',
       occurredAt: DateTime(2026, 12, 19),
       attachments: const [],
     );

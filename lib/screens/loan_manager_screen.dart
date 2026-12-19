@@ -4,17 +4,20 @@ import 'package:intl/intl.dart';
 
 import '../models/finance_data.dart';
 import 'loan_form_screen.dart';
+import 'loan_summary_screen.dart';
 
 typedef LoanChangeHandler = Future<bool> Function(List<FinanceLoan> loans);
 
 class LoanManagerScreen extends StatefulWidget {
   const LoanManagerScreen({
     required this.initialLoans,
+    required this.transactions,
     required this.onChanged,
     super.key,
   });
 
   final List<FinanceLoan> initialLoans;
+  final List<FinanceTransaction> transactions;
   final LoanChangeHandler onChanged;
 
   @override
@@ -32,6 +35,34 @@ class _LoanManagerScreenState extends State<LoanManagerScreen> {
     );
     if (loan == null || !mounted) return;
     await _saveLoans([..._loans, loan]);
+  }
+
+  Future<void> _editLoan(FinanceLoan current) async {
+    if (_busy) return;
+    final edited = await Navigator.of(context).push<FinanceLoan>(
+      MaterialPageRoute(
+        builder: (_) => LoanFormScreen(
+          existing: current,
+          transactions: widget.transactions,
+        ),
+      ),
+    );
+    if (edited == null || !mounted) return;
+    await _saveLoans([
+      for (final loan in _loans) loan.id == edited.id ? edited : loan,
+    ]);
+  }
+
+  Future<void> _openSummary(FinanceLoan loan) async {
+    final editRequested = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => LoanSummaryScreen(
+          loan: loan,
+          transactions: widget.transactions,
+        ),
+      ),
+    );
+    if (editRequested == true && mounted) await _editLoan(loan);
   }
 
   Future<void> _deleteLoan(FinanceLoan loan) async {
@@ -120,12 +151,13 @@ class _LoanManagerScreenState extends State<LoanManagerScreen> {
                         ),
                       ),
                       title: Text(
-                        'Loan ${index + 1} · ${_formatCurrency(loan.principal)}',
+                        '${loan.name} · ${_formatCurrency(loan.principal)}',
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                       subtitle: Padding(
                         padding: const EdgeInsets.only(top: 6),
                         child: Text(
+                          '${loan.description.isNotEmpty ? '${loan.description}\n' : ''}'
                           '${_formatCurrency(loan.emiAmount)} monthly · '
                           '${loan.annualInterestRate}% p.a. · '
                           '${loan.tenureMonths} months\n'
@@ -134,10 +166,37 @@ class _LoanManagerScreenState extends State<LoanManagerScreen> {
                         ),
                       ),
                       isThreeLine: true,
-                      trailing: IconButton(
-                        tooltip: 'Remove loan',
-                        onPressed: _busy ? null : () => _deleteLoan(loan),
-                        icon: const Icon(Icons.delete_outline),
+                      onTap: _busy ? null : () => _openSummary(loan),
+                      trailing: PopupMenuButton<_LoanAction>(
+                        tooltip: 'Loan actions',
+                        enabled: !_busy,
+                        onSelected: (action) {
+                          switch (action) {
+                            case _LoanAction.summary:
+                              _openSummary(loan);
+                              return;
+                            case _LoanAction.edit:
+                              _editLoan(loan);
+                              return;
+                            case _LoanAction.remove:
+                              _deleteLoan(loan);
+                              return;
+                          }
+                        },
+                        itemBuilder: (context) => const [
+                          PopupMenuItem(
+                            value: _LoanAction.summary,
+                            child: Text('Loan summary'),
+                          ),
+                          PopupMenuItem(
+                            value: _LoanAction.edit,
+                            child: Text('Edit loan'),
+                          ),
+                          PopupMenuItem(
+                            value: _LoanAction.remove,
+                            child: Text('Remove loan'),
+                          ),
+                        ],
                       ),
                     ),
                   );
@@ -150,6 +209,8 @@ class _LoanManagerScreenState extends State<LoanManagerScreen> {
         ),
       );
 }
+
+enum _LoanAction { summary, edit, remove }
 
 String _date(DateTime date) => DateFormat('d MMM yyyy').format(date);
 

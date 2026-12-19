@@ -1,4 +1,5 @@
 import '../models/finance_data.dart';
+import 'loan_amortization.dart';
 
 class LoanService {
   const LoanService._();
@@ -14,21 +15,27 @@ class LoanService {
     };
     final drafts = <FinanceTransaction>[];
     for (final loan in data.loans) {
-      for (var index = 0; index < loan.tenureMonths; index++) {
-        final dueDate = loan.emiDateForInstallment(index);
+      final schedule = LoanAmortization.calculate(
+        loan,
+        transactions: data.transactions,
+        asOfDate: now,
+      );
+      for (final installment in schedule.installments) {
+        final dueDate = installment.dueDate;
         if (dueDate.year > now.year ||
             (dueDate.year == now.year && dueDate.month > now.month)) {
           break;
         }
+        final index = installment.installmentIndex;
         final key = '${loan.id}:$index';
         if (!existingInstallments.add(key)) continue;
         drafts.add(
           FinanceTransaction.create(
             kind: TransactionKind.expense,
-            amount: loan.emiAmount,
+            amount: installment.payment,
             categoryId: 'expense_loans',
             subcategory: 'EMI',
-            description: 'Loan EMI',
+            description: '${loan.name} EMI',
             occurredAt: dueDate,
             attachments: const [],
             isDraft: true,

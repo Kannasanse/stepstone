@@ -7,19 +7,45 @@ import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models/finance_data.dart';
+import 'models/dashboard_range.dart';
 import 'services/account_backup_service.dart';
 import 'screens/category_manager_screen.dart';
 import 'screens/loan_manager_screen.dart';
+import 'screens/scheduled_payments_screen.dart';
 import 'screens/transaction_form_screen.dart';
 import 'services/attachment_storage.dart';
 import 'services/finance_csv_backup_service.dart';
 import 'services/finance_csv_importer.dart';
+import 'services/loan_amortization.dart';
 import 'services/local_finance_store.dart';
 import 'services/loan_service.dart';
+import 'services/scheduled_payment_service.dart';
 import 'widgets/category_icon_pack.dart';
+import 'widgets/dashboard_range_picker.dart';
 import 'widgets/image_attachment_preview.dart';
 import 'widgets/loading_skeleton.dart';
 import 'widgets/transaction_breakdown_chart.dart';
+
+const _dashboardWidgetOrderPreferenceKey = 'dashboard_widget_order_v1';
+const _defaultDashboardWidgetOrder = [
+  'overview',
+  'upcoming',
+  'activity',
+  'chart',
+];
+
+List<String> _normalizeDashboardWidgetOrder(List<String>? savedOrder) {
+  final order = <String>[];
+  for (final id in savedOrder ?? const <String>[]) {
+    if (_defaultDashboardWidgetOrder.contains(id) && !order.contains(id)) {
+      order.add(id);
+    }
+  }
+  for (final id in _defaultDashboardWidgetOrder) {
+    if (!order.contains(id)) order.add(id);
+  }
+  return order;
+}
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -34,22 +60,44 @@ class FinanceTrackerApp extends StatefulWidget {
 }
 
 class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
-  late final Future<({FinanceData data, LocalFinanceStore store})> _startup =
-      _load();
+  late final Future<
+      ({
+        FinanceData data,
+        LocalFinanceStore store,
+        List<String> dashboardWidgetOrder
+      })> _startup = _load();
   AppThemeMode? _themeModeOverride;
 
-  Future<({FinanceData data, LocalFinanceStore store})> _load() async {
+  Future<
+      ({
+        FinanceData data,
+        LocalFinanceStore store,
+        List<String> dashboardWidgetOrder
+      })> _load() async {
     final preferences = await SharedPreferences.getInstance();
     final store = LocalFinanceStore(preferences);
     final data = await store.load();
-    final withDueDrafts = LoanService.generateDueDrafts(data, DateTime.now());
+    final now = DateTime.now();
+    final withEmiDrafts = LoanService.generateDueDrafts(data, now);
+    final withDueDrafts =
+        ScheduledPaymentService.generateDueDrafts(withEmiDrafts, now);
     if (!identical(withDueDrafts, data)) await store.save(withDueDrafts);
-    return (data: withDueDrafts, store: store);
+    return (
+      data: withDueDrafts,
+      store: store,
+      dashboardWidgetOrder: _normalizeDashboardWidgetOrder(
+        preferences.getStringList(_dashboardWidgetOrderPreferenceKey),
+      ),
+    );
   }
 
   @override
-  Widget build(BuildContext context) =>
-      FutureBuilder<({FinanceData data, LocalFinanceStore store})>(
+  Widget build(BuildContext context) => FutureBuilder<
+          ({
+            FinanceData data,
+            LocalFinanceStore store,
+            List<String> dashboardWidgetOrder
+          })>(
         future: _startup,
         builder: (context, snapshot) {
           final themeMode = _themeModeOverride ??
@@ -68,6 +116,8 @@ class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
                     : FinanceHomeScreen(
                         initialData: snapshot.data!.data,
                         store: snapshot.data!.store,
+                        initialDashboardWidgetOrder:
+                            snapshot.data!.dashboardWidgetOrder,
                         onThemeModeChanged: (mode) {
                           setState(() => _themeModeOverride = mode);
                         },
@@ -153,12 +203,14 @@ class FinanceHomeScreen extends StatefulWidget {
   const FinanceHomeScreen({
     required this.initialData,
     required this.store,
+    required this.initialDashboardWidgetOrder,
     required this.onThemeModeChanged,
     super.key,
   });
 
   final FinanceData initialData;
   final LocalFinanceStore store;
+  final List<String> initialDashboardWidgetOrder;
   final ValueChanged<AppThemeMode> onThemeModeChanged;
 
   @override
@@ -167,9 +219,39 @@ class FinanceHomeScreen extends StatefulWidget {
 
 class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
   late FinanceData _data = widget.initialData;
+  DashboardRange _dashboardRange = const DashboardRange.overall();
   TransactionKind? _filter;
   int _selectedIndex = 0;
   bool _saving = false;
+  final Set<String> _selectedCategoryIds = {};
+  late List<String> _dashboardWidgetOrder;
+
+  @override
+  void initState() {
+    super.initState();
+    _dashboardWidgetOrder = [...widget.initialDashboardWidgetOrder];
+  }
+
+  Future<void> _reorderDashboardWidgets(int oldIndex, int newIndex) async {
+    final previousOrder = [..._dashboardWidgetOrder];
+    final nextOrder = [..._dashboardWidgetOrder];
+    final moved = nextOrder.removeAt(oldIndex);
+    nextOrder.insert(newIndex, moved);
+    setState(() => _dashboardWidgetOrder = nextOrder);
+
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final saved = await preferences.setStringList(
+        _dashboardWidgetOrderPreferenceKey,
+        nextOrder,
+      );
+      if (!saved) throw StateError('Dashboard layout was not saved.');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _dashboardWidgetOrder = previousOrder);
+      _showMessage('Could not save your dashboard layout: $error');
+    }
+  }
 
   Future<bool> _saveData(FinanceData next) async {
     if (_saving) return false;
@@ -186,12 +268,16 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
     }
   }
 
-  Future<void> _openForm([FinanceTransaction? transaction]) async {
+  Future<void> _openForm([
+    FinanceTransaction? transaction,
+    bool confirmScheduledPayment = false,
+  ]) async {
     final result = await Navigator.of(context).push<FinanceTransaction>(
       MaterialPageRoute(
         builder: (_) => TransactionFormScreen(
           categories: _data.categories,
           existing: transaction,
+          confirmDraft: confirmScheduledPayment,
         ),
       ),
     );
@@ -211,7 +297,31 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
         break;
       }
     }
-    final saved = await _saveData(_data.copyWith(transactions: transactions));
+    if (previous?.loanId != null || result.loanId != null) {
+      try {
+        for (final loan in _data.loans) {
+          LoanAmortization.calculate(
+            loan,
+            transactions: transactions,
+            asOfDate: DateTime.now(),
+          );
+        }
+      } on FormatException catch (error) {
+        _showMessage('Could not save this EMI: ${error.message}');
+        return;
+      }
+    }
+    var updatedData = _data.copyWith(transactions: transactions);
+    if (previous?.isDraft == true && !result.isDraft) {
+      updatedData = ScheduledPaymentService.recordConfirmedPayment(
+        updatedData,
+        result,
+      );
+    }
+    final now = DateTime.now();
+    updatedData = LoanService.generateDueDrafts(updatedData, now);
+    updatedData = ScheduledPaymentService.generateDueDrafts(updatedData, now);
+    final saved = await _saveData(updatedData);
     if (saved && previous != null) {
       final retainedPaths = result.attachments.map((item) => item.path).toSet();
       await _deleteAttachments(
@@ -220,6 +330,32 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
             .toList(),
       );
     }
+  }
+
+  Future<void> _reviewScheduledPayment(FinanceTransaction draft) async {
+    if (!draft.isDraft || draft.scheduledPaymentId == null) return;
+    await _openForm(draft, true);
+  }
+
+  Future<void> _openScheduledPayments() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ScheduledPaymentsScreen(
+          initialPayments: _data.scheduledPayments,
+          categories: _data.categories,
+          onChanged: _saveScheduledPayments,
+        ),
+      ),
+    );
+  }
+
+  Future<bool> _saveScheduledPayments(
+    List<FinanceScheduledPayment> payments,
+  ) async {
+    final now = DateTime.now();
+    var next = _data.copyWith(scheduledPayments: payments);
+    next = ScheduledPaymentService.generateDueDrafts(next, now);
+    return _saveData(next);
   }
 
   Future<void> _deleteTransaction(FinanceTransaction transaction) async {
@@ -244,13 +380,15 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
     );
     if (shouldDelete != true) return;
 
-    final saved = await _saveData(
+    final updatedData = LoanService.generateDueDrafts(
       _data.copyWith(
         transactions: _data.transactions
             .where((item) => item.id != transaction.id)
             .toList(),
       ),
+      DateTime.now(),
     );
+    final saved = await _saveData(updatedData);
     if (saved) await _deleteAttachments(transaction.attachments);
   }
 
@@ -272,6 +410,7 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
       MaterialPageRoute(
         builder: (_) => LoanManagerScreen(
           initialLoans: _data.loans,
+          transactions: _data.transactions,
           onChanged: _saveLoans,
         ),
       ),
@@ -280,12 +419,20 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
 
   Future<bool> _saveLoans(List<FinanceLoan> loans) async {
     final loanIds = loans.map((loan) => loan.id).toSet();
+    final oldLoans = {for (final loan in _data.loans) loan.id: loan};
+    final changedLoanIds = {
+      for (final loan in loans)
+        if (oldLoans[loan.id] == null ||
+            !oldLoans[loan.id]!.hasSameDetailsAs(loan))
+          loan.id,
+    };
     final transactions = _data.transactions
         .where(
           (transaction) =>
               !transaction.isDraft ||
               transaction.loanId == null ||
-              loanIds.contains(transaction.loanId),
+              (loanIds.contains(transaction.loanId) &&
+                  !changedLoanIds.contains(transaction.loanId)),
         )
         .toList();
     final next = LoanService.generateDueDrafts(
@@ -304,8 +451,45 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
               : transaction,
         )
         .toList();
+    if (draft.loanId != null) {
+      for (final loan in _data.loans) {
+        if (loan.id != draft.loanId) continue;
+        try {
+          LoanAmortization.calculate(
+            loan,
+            transactions: transactions,
+            asOfDate: DateTime.now(),
+          );
+        } on FormatException catch (error) {
+          if (mounted) {
+            _showMessage(
+              'This EMI cannot be confirmed because it conflicts with a saved preclosure: ${error.message}',
+            );
+          }
+          return;
+        }
+        break;
+      }
+    }
     final saved = await _saveData(_data.copyWith(transactions: transactions));
     if (saved && mounted) _showMessage('EMI transaction saved.');
+  }
+
+  Future<void> _chooseDashboardRange(List<DateTime> transactionDates) async {
+    final now = DateTime.now();
+    final selected = await showModalBottomSheet<DashboardRange>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => DashboardRangePicker(
+        initialRange: _dashboardRange,
+        transactionDates: transactionDates,
+        now: now,
+      ),
+    );
+    if (selected != null && mounted) {
+      setState(() => _dashboardRange = selected);
+    }
   }
 
   Future<void> _changeThemeMode(AppThemeMode mode) async {
@@ -404,11 +588,14 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
         utf8.decode(bytes),
         _data,
       );
-      final additions =
-          result.addedTransactions + result.addedCategories + result.addedLoans;
+      final additions = result.addedTransactions +
+          result.addedCategories +
+          result.addedLoans +
+          result.addedScheduledPayments;
       final updates = result.updatedTransactions +
           result.updatedCategories +
-          result.updatedLoans;
+          result.updatedLoans +
+          result.updatedScheduledPayments;
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -431,10 +618,10 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
       );
       if (confirmed != true || !mounted) return;
 
-      final withDueDrafts = LoanService.generateDueDrafts(
-        result.data,
-        DateTime.now(),
-      );
+      final now = DateTime.now();
+      final withEmiDrafts = LoanService.generateDueDrafts(result.data, now);
+      final withDueDrafts =
+          ScheduledPaymentService.generateDueDrafts(withEmiDrafts, now);
       final saved = await _saveData(withDueDrafts);
       if (saved && mounted) _showMessage('CSV account backup imported.');
     } on CsvBackupException catch (error) {
@@ -468,18 +655,58 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
   @override
   Widget build(BuildContext context) {
     final currency = _currency;
+    final now = DateTime.now();
     final transactions = _data.transactions
         .where((item) => !item.isDraft)
         .toList()
       ..sort((a, b) => b.occurredAt.compareTo(a.occurredAt));
+    final rangeTransactions = transactions
+        .where(
+          (item) => _dashboardRange.includes(item.occurredAt, today: now),
+        )
+        .toList();
+    final dashboardTransactions = rangeTransactions
+        .where(
+          (item) =>
+              _selectedCategoryIds.isEmpty ||
+              _selectedCategoryIds.contains(item.categoryId),
+        )
+        .toList();
     final pendingDrafts = _data.transactions
-        .where((item) => item.isDraft)
+        .where((item) => item.isDraft && item.loanId != null)
         .toList()
       ..sort((a, b) => a.occurredAt.compareTo(b.occurredAt));
-    final income = transactions
+    final pendingScheduledPaymentDrafts = _data.transactions
+        .where((item) => item.isDraft && item.scheduledPaymentId != null)
+        .toList()
+      ..sort((a, b) => a.occurredAt.compareTo(b.occurredAt));
+    final upcomingPayments = <_UpcomingScheduledPayment>[];
+    for (final payment in _data.scheduledPayments) {
+      if (_selectedCategoryIds.isNotEmpty &&
+          !_selectedCategoryIds.contains(payment.categoryId)) {
+        continue;
+      }
+      final dueDate = payment.nextUpcomingAfter(now);
+      if (dueDate != null) {
+        upcomingPayments.add(
+          _UpcomingScheduledPayment(payment: payment, dueDate: dueDate),
+        );
+      }
+    }
+    upcomingPayments.sort((first, second) {
+      final dateOrder = first.dueDate.compareTo(second.dueDate);
+      return dateOrder == 0
+          ? first.payment.title.compareTo(second.payment.title)
+          : dateOrder;
+    });
+    final upcomingTotal = upcomingPayments.fold<double>(
+      0,
+      (total, upcoming) => total + upcoming.payment.amount,
+    );
+    final income = dashboardTransactions
         .where((item) => item.kind == TransactionKind.income)
         .fold<double>(0, (total, item) => total + item.amount);
-    final expenses = transactions
+    final expenses = dashboardTransactions
         .where((item) => item.kind == TransactionKind.expense)
         .fold<double>(0, (total, item) => total + item.amount);
     final categoriesById = {
@@ -498,16 +725,34 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
           _DashboardTab(
             income: income,
             expenses: expenses,
-            transactions: transactions.take(4).toList(),
-            allTransactions: transactions,
+            transactions: dashboardTransactions.take(4).toList(),
+            allTransactions: dashboardTransactions,
             categories: _data.categories,
             categoriesById: categoriesById,
             currency: currency,
+            rangeLabel: _dashboardRange.label(),
+            upcomingTotal: upcomingTotal,
+            upcomingCount: upcomingPayments.length,
+            onChooseRange: () => _chooseDashboardRange(
+              transactions.map((item) => item.occurredAt).toList(),
+            ),
+            selectedCategoryIds: _selectedCategoryIds,
+            availableCategoryIds: rangeTransactions
+                .map((transaction) => transaction.categoryId)
+                .toSet(),
+            onCategoryToggled: (id) {
+              setState(() {
+                if (!_selectedCategoryIds.add(id)) {
+                  _selectedCategoryIds.remove(id);
+                }
+              });
+            },
+            upcomingPayments: upcomingPayments.take(5).toList(),
+            widgetOrder: _dashboardWidgetOrder,
+            onReorder: _reorderDashboardWidgets,
             onSeeAll: () => setState(() => _selectedIndex = 1),
             onEdit: _openForm,
             onDelete: _deleteTransaction,
-            pendingDrafts: pendingDrafts,
-            onApproveDraft: _confirmDraft,
           ),
           _TransactionsTab(
             transactions: transactions
@@ -520,12 +765,17 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
             onFilterChanged: (filter) => setState(() => _filter = filter),
             onEdit: _openForm,
             onDelete: _deleteTransaction,
+            pendingDrafts: pendingDrafts,
+            onApproveDraft: _confirmDraft,
+            pendingScheduledPaymentDrafts: pendingScheduledPaymentDrafts,
+            onReviewScheduledPayment: _reviewScheduledPayment,
           ),
           _SettingsTab(
             themeMode: _data.themeMode,
             onThemeModeChanged: _changeThemeMode,
             onManageCategories: _openCategories,
             onManageLoans: _openLoans,
+            onManageScheduledPayments: _openScheduledPayments,
             onImportCsv: _importCsv,
             onBackupAccount: _backupAccount,
             onBackupCsvAccount: _backupCsvAccount,
@@ -610,11 +860,19 @@ class _DashboardTab extends StatelessWidget {
     required this.categories,
     required this.categoriesById,
     required this.currency,
+    required this.rangeLabel,
+    required this.upcomingTotal,
+    required this.upcomingCount,
+    required this.onChooseRange,
+    required this.selectedCategoryIds,
+    required this.onCategoryToggled,
+    required this.availableCategoryIds,
+    required this.upcomingPayments,
+    required this.widgetOrder,
+    required this.onReorder,
     required this.onSeeAll,
     required this.onEdit,
     required this.onDelete,
-    required this.pendingDrafts,
-    required this.onApproveDraft,
   });
 
   final double income;
@@ -624,68 +882,242 @@ class _DashboardTab extends StatelessWidget {
   final List<FinanceCategory> categories;
   final Map<String, FinanceCategory> categoriesById;
   final String Function(double) currency;
+  final String rangeLabel;
+  final double upcomingTotal;
+  final int upcomingCount;
+  final VoidCallback onChooseRange;
+  final Set<String> selectedCategoryIds;
+  final Set<String> availableCategoryIds;
+  final ValueChanged<String> onCategoryToggled;
+  final List<_UpcomingScheduledPayment> upcomingPayments;
+  final List<String> widgetOrder;
+  final ReorderCallback onReorder;
   final VoidCallback onSeeAll;
   final ValueChanged<FinanceTransaction> onEdit;
   final ValueChanged<FinanceTransaction> onDelete;
-  final List<FinanceTransaction> pendingDrafts;
-  final ValueChanged<FinanceTransaction> onApproveDraft;
 
   @override
   Widget build(BuildContext context) => SafeArea(
-        child: ListView(
+        child: ReorderableListView.builder(
+          key: const ValueKey('dashboard-list'),
+          onReorderItem: onReorder,
+          buildDefaultDragHandles: false,
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-          children: [
-            _OverviewCard(
-              balance: income - expenses,
-              income: income,
-              expenses: expenses,
-              currency: currency,
+          itemCount: widgetOrder.length,
+          itemBuilder: (context, index) {
+            final id = widgetOrder[index];
+            final dragHandle = _DashboardDragHandle(index: index);
+            final child = switch (id) {
+              'overview' => _OverviewCard(
+                  balance: income - expenses,
+                  income: income,
+                  expenses: expenses,
+                  upcomingTotal: upcomingTotal,
+                  upcomingCount: upcomingCount,
+                  currency: currency,
+                  rangeLabel: rangeLabel,
+                  onChooseRange: onChooseRange,
+                  dragHandle: dragHandle,
+                ),
+              'upcoming' => _UpcomingPaymentsCard(
+                  payments: upcomingPayments,
+                  currency: currency,
+                  dragHandle: dragHandle,
+                ),
+              'activity' => _RecentActivityCard(
+                  transactions: transactions,
+                  categoriesById: categoriesById,
+                  currency: currency,
+                  onSeeAll: onSeeAll,
+                  onEdit: onEdit,
+                  onDelete: onDelete,
+                  dragHandle: dragHandle,
+                ),
+              'chart' => TransactionBreakdownChart(
+                  transactions: allTransactions,
+                  categories: categories,
+                  availableCategoryIds: availableCategoryIds,
+                  currency: currency,
+                  selectedCategoryIds: selectedCategoryIds,
+                  onCategoryToggled: onCategoryToggled,
+                  dragHandle: dragHandle,
+                ),
+              _ => throw StateError('Unknown dashboard widget: $id'),
+            };
+            return Padding(
+              key: ValueKey('dashboard-widget-$id'),
+              padding: const EdgeInsets.only(bottom: 18),
+              child: child,
+            );
+          },
+        ),
+      );
+}
+
+class _DashboardDragHandle extends StatelessWidget {
+  const _DashboardDragHandle({required this.index});
+
+  final int index;
+
+  @override
+  Widget build(BuildContext context) => ReorderableDragStartListener(
+        index: index,
+        child: Tooltip(
+          message: 'Reorder widget',
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Icon(
+              Icons.drag_handle_rounded,
+              key: ValueKey('dashboard-drag-handle-$index'),
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
-            if (pendingDrafts.isNotEmpty) ...[
-              const SizedBox(height: 18),
-              _PendingEmiDrafts(
-                drafts: pendingDrafts,
-                currency: currency,
-                onApprove: onApproveDraft,
+          ),
+        ),
+      );
+}
+
+class _RecentActivityCard extends StatelessWidget {
+  const _RecentActivityCard({
+    required this.transactions,
+    required this.categoriesById,
+    required this.currency,
+    required this.onSeeAll,
+    required this.onEdit,
+    required this.onDelete,
+    required this.dragHandle,
+  });
+
+  final List<FinanceTransaction> transactions;
+  final Map<String, FinanceCategory> categoriesById;
+  final String Function(double) currency;
+  final VoidCallback onSeeAll;
+  final ValueChanged<FinanceTransaction> onEdit;
+  final ValueChanged<FinanceTransaction> onDelete;
+  final Widget dragHandle;
+
+  @override
+  Widget build(BuildContext context) => Card(
+        elevation: 0,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Recent activity',
+                      style:
+                          TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  TextButton(
+                      onPressed: onSeeAll, child: const Text('View all')),
+                  dragHandle,
+                ],
               ),
+              if (transactions.isEmpty)
+                const SizedBox(
+                  height: 280,
+                  child: _EmptyState(hasTransactions: false),
+                )
+              else
+                for (final transaction in transactions)
+                  Padding(
+                    key: ValueKey('recent-activity-${transaction.id}'),
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _TransactionTile(
+                      transaction: transaction,
+                      category: categoriesById[transaction.categoryId],
+                      currency: currency,
+                      onTap: () => onEdit(transaction),
+                      onDelete: () => onDelete(transaction),
+                    ),
+                  ),
             ],
-            const SizedBox(height: 22),
-            Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'Recent activity',
-                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+          ),
+        ),
+      );
+}
+
+class _UpcomingScheduledPayment {
+  const _UpcomingScheduledPayment({
+    required this.payment,
+    required this.dueDate,
+  });
+
+  final FinanceScheduledPayment payment;
+  final DateTime dueDate;
+}
+
+class _UpcomingPaymentsCard extends StatelessWidget {
+  const _UpcomingPaymentsCard({
+    required this.payments,
+    required this.currency,
+    required this.dragHandle,
+  });
+
+  final List<_UpcomingScheduledPayment> payments;
+  final String Function(double) currency;
+  final Widget dragHandle;
+
+  @override
+  Widget build(BuildContext context) => Card(
+        key: const ValueKey('upcoming-payments-widget'),
+        elevation: 0,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.event_available_outlined,
+                    color: Theme.of(context).colorScheme.primary,
                   ),
-                ),
-                TextButton(onPressed: onSeeAll, child: const Text('View all')),
-              ],
-            ),
-            if (transactions.isEmpty)
-              SizedBox(
-                height: 300,
-                child: const _EmptyState(hasTransactions: false),
-              )
-            else
-              ...transactions.map(
-                (transaction) => Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: _TransactionTile(
-                    transaction: transaction,
-                    category: categoriesById[transaction.categoryId],
-                    currency: currency,
-                    onTap: () => onEdit(transaction),
-                    onDelete: () => onDelete(transaction),
+                  const SizedBox(width: 8),
+                  const Text(
+                    'Upcoming payments',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
                   ),
-                ),
+                  const Spacer(),
+                  dragHandle,
+                ],
               ),
-            const SizedBox(height: 18),
-            TransactionBreakdownChart(
-              transactions: allTransactions,
-              categories: categories,
-              currency: currency,
-            ),
-          ],
+              if (payments.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: Text(
+                    'No upcoming payments',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                )
+              else
+                for (final upcoming in payments)
+                  ListTile(
+                    key: ValueKey(
+                      'upcoming-payment-${upcoming.payment.id}',
+                    ),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text(
+                      upcoming.payment.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      DateFormat('d MMM yyyy').format(upcoming.dueDate),
+                    ),
+                    trailing: Text(
+                      currency(upcoming.payment.amount),
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+            ],
+          ),
         ),
       );
 }
@@ -744,8 +1176,19 @@ class _PendingEmiDrafts extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          DateFormat('MMMM yyyy').format(draft.occurredAt),
+                          draft.description,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        Text(
+                          DateFormat('MMMM yyyy').format(draft.occurredAt),
+                          style: TextStyle(
+                            color: colors.onTertiaryContainer.withValues(
+                              alpha: .8,
+                            ),
+                            fontSize: 12,
+                          ),
                         ),
                         Text(currency(draft.amount)),
                       ],
@@ -765,6 +1208,85 @@ class _PendingEmiDrafts extends StatelessWidget {
   }
 }
 
+class _PendingScheduledPaymentDrafts extends StatelessWidget {
+  const _PendingScheduledPaymentDrafts({
+    required this.drafts,
+    required this.currency,
+    required this.onReview,
+  });
+
+  final List<FinanceTransaction> drafts;
+  final String Function(double) currency;
+  final ValueChanged<FinanceTransaction> onReview;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        key: const ValueKey('scheduled-payment-drafts'),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.secondaryContainer,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Scheduled payment drafts',
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSecondaryContainer,
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Review the payment, then confirm it to add it to your transactions.',
+              style: TextStyle(
+                color: Theme.of(context)
+                    .colorScheme
+                    .onSecondaryContainer
+                    .withValues(alpha: .8),
+                fontSize: 12,
+              ),
+            ),
+            for (final draft in drafts)
+              Padding(
+                key: ValueKey('scheduled-payment-draft-${draft.id}'),
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  children: [
+                    const Icon(Icons.event_repeat_rounded, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            draft.description,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          Text(
+                            '${DateFormat('d MMM yyyy').format(draft.scheduledPaymentOccurrence ?? draft.occurredAt)} · '
+                            '${currency(draft.amount)}',
+                          ),
+                        ],
+                      ),
+                    ),
+                    OutlinedButton(
+                      key: ValueKey('review-scheduled-${draft.id}'),
+                      onPressed: () => onReview(draft),
+                      child: const Text('Review'),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      );
+}
+
 class _TransactionsTab extends StatelessWidget {
   const _TransactionsTab({
     required this.transactions,
@@ -775,6 +1297,10 @@ class _TransactionsTab extends StatelessWidget {
     required this.onFilterChanged,
     required this.onEdit,
     required this.onDelete,
+    required this.pendingDrafts,
+    required this.onApproveDraft,
+    required this.pendingScheduledPaymentDrafts,
+    required this.onReviewScheduledPayment,
   });
 
   final List<FinanceTransaction> transactions;
@@ -785,6 +1311,10 @@ class _TransactionsTab extends StatelessWidget {
   final ValueChanged<TransactionKind?> onFilterChanged;
   final ValueChanged<FinanceTransaction> onEdit;
   final ValueChanged<FinanceTransaction> onDelete;
+  final List<FinanceTransaction> pendingDrafts;
+  final ValueChanged<FinanceTransaction> onApproveDraft;
+  final List<FinanceTransaction> pendingScheduledPaymentDrafts;
+  final ValueChanged<FinanceTransaction> onReviewScheduledPayment;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -822,23 +1352,41 @@ class _TransactionsTab extends StatelessWidget {
               ),
             ),
             Expanded(
-              child: transactions.isEmpty
-                  ? _EmptyState(hasTransactions: allTransactions.isNotEmpty)
-                  : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-                      itemCount: transactions.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 10),
-                      itemBuilder: (context, index) {
-                        final transaction = transactions[index];
-                        return _TransactionTile(
-                          transaction: transaction,
-                          category: categoriesById[transaction.categoryId],
-                          currency: currency,
-                          onTap: () => onEdit(transaction),
-                          onDelete: () => onDelete(transaction),
-                        );
-                      },
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                children: [
+                  if (pendingDrafts.isNotEmpty) ...[
+                    _PendingEmiDrafts(
+                      drafts: pendingDrafts,
+                      currency: currency,
+                      onApprove: onApproveDraft,
                     ),
+                    const SizedBox(height: 14),
+                  ],
+                  if (pendingScheduledPaymentDrafts.isNotEmpty) ...[
+                    _PendingScheduledPaymentDrafts(
+                      drafts: pendingScheduledPaymentDrafts,
+                      currency: currency,
+                      onReview: onReviewScheduledPayment,
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  if (transactions.isEmpty &&
+                      (allTransactions.isNotEmpty || pendingDrafts.isEmpty))
+                    _EmptyState(hasTransactions: allTransactions.isNotEmpty),
+                  for (final transaction in transactions)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: _TransactionTile(
+                        transaction: transaction,
+                        category: categoriesById[transaction.categoryId],
+                        currency: currency,
+                        onTap: () => onEdit(transaction),
+                        onDelete: () => onDelete(transaction),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ],
         ),
@@ -851,6 +1399,7 @@ class _SettingsTab extends StatelessWidget {
     required this.onThemeModeChanged,
     required this.onManageCategories,
     required this.onManageLoans,
+    required this.onManageScheduledPayments,
     required this.onImportCsv,
     required this.onBackupAccount,
     required this.onBackupCsvAccount,
@@ -861,6 +1410,7 @@ class _SettingsTab extends StatelessWidget {
   final ValueChanged<AppThemeMode> onThemeModeChanged;
   final VoidCallback onManageCategories;
   final VoidCallback onManageLoans;
+  final VoidCallback onManageScheduledPayments;
   final VoidCallback onImportCsv;
   final VoidCallback onBackupAccount;
   final VoidCallback onBackupCsvAccount;
@@ -888,14 +1438,6 @@ class _SettingsTab extends StatelessWidget {
                     const Text(
                       'Account backup',
                       style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Save your account as JSON or as a portable CSV backup. Choose Google Drive in the file picker to store a copy there.',
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
                     ),
                     const SizedBox(height: 10),
                     Wrap(
@@ -980,7 +1522,7 @@ class _SettingsTab extends StatelessWidget {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Import a CSV with Date, Type, Amount, Category, and Subcategory columns. Description and Time are optional.',
+                      'Import a CSV with Date, Type, Amount, Category, and Subcategory columns. Title is read from Description; missing titles use the subcategory. Time is optional.',
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                         fontSize: 12,
@@ -1033,6 +1575,43 @@ class _SettingsTab extends StatelessWidget {
                 subtitle: const Text('Track EMI schedules and drafts'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: onManageLoans,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: Theme.of(context).colorScheme.surface,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                leading: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(
+                    Icons.event_repeat_outlined,
+                    color: Theme.of(context).colorScheme.onSecondaryContainer,
+                  ),
+                ),
+                title: const Text(
+                  'Scheduled payments',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle:
+                    const Text('Manage subscriptions and future payments'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onManageScheduledPayments,
               ),
             ),
             const SizedBox(height: 14),
@@ -1128,49 +1707,6 @@ class _SettingsTab extends StatelessWidget {
                 onTap: onManageCategories,
               ),
             ),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.secondaryContainer,
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    Icons.lock_outline,
-                    color: Theme.of(context).colorScheme.onSecondaryContainer,
-                  ),
-                  SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Private by design',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSecondaryContainer,
-                          ),
-                        ),
-                        SizedBox(height: 4),
-                        Text(
-                          'Your transactions and attachments are stored on this device.',
-                          style: TextStyle(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSecondaryContainer,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ],
         ),
       );
@@ -1181,13 +1717,23 @@ class _OverviewCard extends StatelessWidget {
     required this.balance,
     required this.income,
     required this.expenses,
+    required this.upcomingTotal,
+    required this.upcomingCount,
     required this.currency,
+    required this.rangeLabel,
+    required this.onChooseRange,
+    required this.dragHandle,
   });
 
   final double balance;
   final double income;
   final double expenses;
+  final double upcomingTotal;
+  final int upcomingCount;
   final String Function(double) currency;
+  final String rangeLabel;
+  final VoidCallback onChooseRange;
+  final Widget dragHandle;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -1205,18 +1751,52 @@ class _OverviewCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'NET BALANCE',
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: .72),
-                fontSize: 11,
-                letterSpacing: 1.4,
-                fontWeight: FontWeight.w700,
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'NET BALANCE',
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: .72),
+                          fontSize: 11,
+                          letterSpacing: 1.4,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        rangeLabel.toUpperCase(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: .86),
+                          fontSize: 11,
+                          letterSpacing: .5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Choose dashboard time range',
+                  onPressed: onChooseRange,
+                  style: IconButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    backgroundColor: Colors.white.withValues(alpha: .14),
+                  ),
+                  icon: const Icon(Icons.history_rounded),
+                ),
+                dragHandle,
+              ],
             ),
-            const SizedBox(height: 5),
+            const SizedBox(height: 8),
             Text(
               currency(balance),
+              key: const ValueKey('dashboard-net-balance'),
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 31,
@@ -1243,6 +1823,13 @@ class _OverviewCard extends StatelessWidget {
                 ),
               ],
             ),
+            const SizedBox(height: 14),
+            _BalanceStat(
+              label: 'Upcoming payments · $upcomingCount',
+              amount: currency(upcomingTotal),
+              icon: Icons.event_available_outlined,
+              amountKey: const ValueKey('dashboard-upcoming-total'),
+            ),
           ],
         ),
       );
@@ -1253,11 +1840,13 @@ class _BalanceStat extends StatelessWidget {
     required this.label,
     required this.amount,
     required this.icon,
+    this.amountKey,
   });
 
   final String label;
   final String amount;
   final IconData icon;
+  final Key? amountKey;
 
   @override
   Widget build(BuildContext context) => Row(
@@ -1271,6 +1860,7 @@ class _BalanceStat extends StatelessWidget {
                 Text(label, style: const TextStyle(color: Colors.white70)),
                 Text(
                   amount,
+                  key: amountKey,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(

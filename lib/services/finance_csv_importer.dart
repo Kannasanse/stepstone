@@ -75,6 +75,7 @@ class FinanceCsvImporter {
         final amountText = valueAt(amountIndex);
         final categoryName = valueAt(categoryIndex);
         final subcategory = valueAt(subcategoryIndex);
+        final title = valueAt(descriptionIndex);
         if (dateText.isEmpty ||
             amountText.isEmpty ||
             categoryName.isEmpty ||
@@ -102,7 +103,7 @@ class FinanceCsvImporter {
             amount: amount.abs(),
             categoryId: category.id,
             subcategory: subcategory,
-            description: valueAt(descriptionIndex),
+            description: title.isEmpty ? subcategory : title,
             occurredAt: occurredAt,
             attachments: const [],
           ),

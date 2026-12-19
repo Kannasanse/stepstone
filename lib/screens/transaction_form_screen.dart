@@ -14,11 +14,13 @@ class TransactionFormScreen extends StatefulWidget {
   const TransactionFormScreen({
     required this.categories,
     this.existing,
+    this.confirmDraft = false,
     super.key,
   });
 
   final List<FinanceCategory> categories;
   final FinanceTransaction? existing;
+  final bool confirmDraft;
 
   @override
   State<TransactionFormScreen> createState() => _TransactionFormScreenState();
@@ -217,6 +219,11 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
       description: _descriptionController.text.trim(),
       occurredAt: _occurredAt,
       attachments: _attachments,
+      isDraft: widget.confirmDraft ? false : widget.existing?.isDraft ?? false,
+      loanId: widget.existing?.loanId,
+      loanInstallmentIndex: widget.existing?.loanInstallmentIndex,
+      scheduledPaymentId: widget.existing?.scheduledPaymentId,
+      scheduledPaymentOccurrence: widget.existing?.scheduledPaymentOccurrence,
     );
     _saved = true;
     Navigator.of(context).pop(result);
@@ -236,7 +243,13 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(existing ? 'Edit transaction' : 'New transaction'),
+        title: Text(
+          widget.confirmDraft
+              ? 'Review payment'
+              : existing
+                  ? 'Edit transaction'
+                  : 'New transaction',
+        ),
       ),
       body: Form(
         key: _formKey,
@@ -330,12 +343,15 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
             ),
             const SizedBox(height: 14),
             TextFormField(
+              key: const ValueKey('transaction-title'),
               controller: _descriptionController,
               textCapitalization: TextCapitalization.sentences,
               decoration: const InputDecoration(
-                labelText: 'Description (optional)',
+                labelText: 'Title',
                 hintText: 'What was this transaction for?',
               ),
+              validator: (value) =>
+                  value?.trim().isEmpty ?? true ? 'Enter a title' : null,
             ),
             const SizedBox(height: 20),
             const Text(
@@ -430,7 +446,13 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
                   borderRadius: BorderRadius.circular(16),
                 ),
               ),
-              child: Text(existing ? 'Save changes' : 'Save transaction'),
+              child: Text(
+                widget.confirmDraft
+                    ? 'Confirm payment'
+                    : existing
+                        ? 'Save changes'
+                        : 'Save transaction',
+              ),
             ),
           ],
         ),

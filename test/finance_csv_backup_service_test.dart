@@ -4,13 +4,33 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('CSV backup round-trips account records and draft state', () {
+    final payment = FinanceScheduledPayment(
+      id: 'scheduled-1',
+      title: 'Music subscription',
+      amount: 199,
+      categoryId: 'expense_lifestyle',
+      subcategory: 'Entertainment',
+      recurrence: ScheduledPaymentRecurrence.monthly,
+      startDate: DateTime(2026, 1, 15),
+      nextDueDate: DateTime(2026, 2, 15),
+    );
     final loan = FinanceLoan(
       id: 'loan-1',
+      name: 'Car loan',
+      description: 'Family car',
       principal: 100000,
       annualInterestRate: 12,
       tenureMonths: 24,
       startDate: DateTime(2025, 1, 10),
       firstEmiDate: DateTime(2025, 2, 10),
+      preclosures: [
+        LoanPreclosure(
+          id: 'preclosure-1',
+          amount: 2500,
+          date: DateTime(2025, 3, 10),
+          adjustment: PreclosureAdjustment.reduceTenure,
+        ),
+      ],
     );
     final original = FinanceData(
       transactions: [
@@ -33,9 +53,23 @@ void main() {
           loanId: loan.id,
           loanInstallmentIndex: 0,
         ),
+        FinanceTransaction.create(
+          id: 'scheduled-tx',
+          kind: TransactionKind.expense,
+          amount: payment.amount,
+          categoryId: payment.categoryId,
+          subcategory: payment.subcategory,
+          description: payment.title,
+          occurredAt: payment.nextDueDate,
+          attachments: const [],
+          isDraft: true,
+          scheduledPaymentId: payment.id,
+          scheduledPaymentOccurrence: payment.nextDueDate,
+        ),
       ],
       categories: FinanceData.defaultCategories(),
       loans: [loan],
+      scheduledPayments: [payment],
       themeMode: AppThemeMode.dark,
     );
 
@@ -44,15 +78,29 @@ void main() {
       FinanceData.initial(),
     );
 
-    expect(result.data.transactions.single.description, 'EMI, February');
-    expect(result.data.transactions.single.isDraft, isTrue);
-    expect(result.data.transactions.single.attachments, isEmpty);
+    final importedEmi =
+        result.data.transactions.singleWhere((item) => item.id == 'tx-1');
+    final importedScheduledDraft = result.data.transactions
+        .singleWhere((item) => item.id == 'scheduled-tx');
+    expect(importedEmi.description, 'EMI, February');
+    expect(importedEmi.isDraft, isTrue);
+    expect(importedEmi.attachments, isEmpty);
     expect(result.data.categories.map((item) => item.id),
         original.categories.map((item) => item.id));
     expect(result.data.loans.single.emiAmount, loan.emiAmount);
+    expect(result.data.loans.single.name, 'Car loan');
+    expect(result.data.loans.single.description, 'Family car');
+    expect(result.data.loans.single.preclosures.single.amount, 2500);
+    expect(result.data.scheduledPayments.single.toJson(), payment.toJson());
+    expect(importedScheduledDraft.scheduledPaymentId, payment.id);
+    expect(
+      importedScheduledDraft.scheduledPaymentOccurrence,
+      payment.nextDueDate,
+    );
     expect(result.data.themeMode, AppThemeMode.dark);
-    expect(result.addedTransactions, 1);
+    expect(result.addedTransactions, 2);
     expect(result.addedLoans, 1);
+    expect(result.addedScheduledPayments, 1);
   });
 
   test('merges by stable ID and preserves local-only transactions', () {

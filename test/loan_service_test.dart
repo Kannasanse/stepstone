@@ -46,6 +46,8 @@ void main() {
 
     expect(drafts, hasLength(3));
     expect(drafts.every((transaction) => transaction.isDraft), isTrue);
+    expect(drafts.every((transaction) => transaction.description == 'Loan EMI'),
+        isTrue);
     expect(
       drafts.map((transaction) => transaction.occurredAt),
       [DateTime(2026, 1, 31), DateTime(2026, 2, 28), DateTime(2026, 3, 31)],

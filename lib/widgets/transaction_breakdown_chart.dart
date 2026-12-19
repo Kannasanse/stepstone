@@ -11,12 +11,20 @@ class TransactionBreakdownChart extends StatefulWidget {
     required this.transactions,
     required this.categories,
     required this.currency,
+    required this.selectedCategoryIds,
+    required this.onCategoryToggled,
+    this.availableCategoryIds,
+    this.dragHandle,
     super.key,
   });
 
   final List<FinanceTransaction> transactions;
   final List<FinanceCategory> categories;
   final String Function(double) currency;
+  final Set<String> selectedCategoryIds;
+  final ValueChanged<String> onCategoryToggled;
+  final Set<String>? availableCategoryIds;
+  final Widget? dragHandle;
 
   @override
   State<TransactionBreakdownChart> createState() =>
@@ -24,7 +32,6 @@ class TransactionBreakdownChart extends StatefulWidget {
 }
 
 class _TransactionBreakdownChartState extends State<TransactionBreakdownChart> {
-  String? _selectedCategoryId;
   String? _selectedSubcategory;
 
   @override
@@ -52,6 +59,10 @@ class _TransactionBreakdownChartState extends State<TransactionBreakdownChart> {
     }
 
     final palette = _chartPalette(Theme.of(context).colorScheme);
+    final categoryColors = {
+      for (var index = 0; index < widget.categories.length; index++)
+        widget.categories[index].id: _categoryColor(index),
+    };
     final categoryEntries = categoryAmounts.entries
         .where(
           (entry) => entry.value > 0 && categoriesById.containsKey(entry.key),
@@ -68,29 +79,21 @@ class _TransactionBreakdownChartState extends State<TransactionBreakdownChart> {
           ),
           amount: categoryEntries[index].value,
           iconKey: categoriesById[categoryEntries[index].key]!.iconKey,
-          color: palette[index % palette.length],
+          color: categoryColors[categoryEntries[index].key]!,
         ),
     ];
     final total = categorySlices.fold<double>(
       0,
       (sum, slice) => sum + slice.amount,
     );
-    final selectedCategory = _findSlice(categorySlices, _selectedCategoryId);
-    final subcategorySlices = selectedCategory == null
-        ? <_BreakdownSlice>[]
-        : _subcategorySlices(
-            selectedCategory.id,
-            categoriesById[selectedCategory.id]!,
-            palette,
-          );
+    final subcategorySlices =
+        _subcategorySlices(categoriesById, duplicateNames, palette);
     final subcategoryTotal = subcategorySlices.fold<double>(
       0,
       (sum, slice) => sum + slice.amount,
     );
-    final selectedSubcategory = _findSlice(
-      subcategorySlices,
-      _selectedSubcategory,
-    );
+    final selectedSubcategory =
+        _findSlice(subcategorySlices, _selectedSubcategory);
     final colorScheme = Theme.of(context).colorScheme;
 
     return Container(
@@ -104,15 +107,27 @@ class _TransactionBreakdownChartState extends State<TransactionBreakdownChart> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Transactions by category',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Transactions by category',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                ),
+              ),
+              if (widget.dragHandle != null) widget.dragHandle!,
+            ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            'Tap or drag across a ring to explore amounts and subcategories.',
-            style: TextStyle(color: colorScheme.onSurfaceVariant, fontSize: 12),
+          const SizedBox(height: 12),
+          _CategoryFilters(
+            categories: widget.categories,
+            availableCategoryIds:
+                widget.availableCategoryIds ?? categoryAmounts.keys.toSet(),
+            categoryColors: categoryColors,
+            selectedCategoryIds: widget.selectedCategoryIds,
+            onCategoryToggled: widget.onCategoryToggled,
           ),
+          const SizedBox(height: 14),
           if (categorySlices.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 28),
@@ -130,84 +145,63 @@ class _TransactionBreakdownChartState extends State<TransactionBreakdownChart> {
               child: _InteractiveDoughnutChart(
                 key: const ValueKey('category-doughnut-chart'),
                 slices: categorySlices,
-                selectedIndex: _indexOf(categorySlices, _selectedCategoryId),
+                selectedIndex: widget.selectedCategoryIds.length == 1
+                    ? _indexOf(
+                        categorySlices,
+                        widget.selectedCategoryIds.single,
+                      )
+                    : null,
                 total: total,
-                selectedSlice: selectedCategory,
+                selectedSlice: null,
                 currency: widget.currency,
-                onSliceSelected: (index) {
-                  setState(() {
-                    _selectedCategoryId = categorySlices[index].id;
-                    _selectedSubcategory = null;
-                  });
-                },
+                onSliceSelected: (index) =>
+                    widget.onCategoryToggled(categorySlices[index].id),
               ),
             ),
-            const SizedBox(height: 12),
-            _SliceLegend(
-              slices: categorySlices,
-              selectedId: _selectedCategoryId,
-              keyPrefix: 'category-slice',
-              onSelected: (slice) {
-                setState(() {
-                  _selectedCategoryId = slice.id;
-                  _selectedSubcategory = null;
-                });
-              },
-            ),
-            if (selectedCategory != null) ...[
+            if (subcategorySlices.isNotEmpty) ...[
+              const SizedBox(height: 20),
+              Text(
+                'Transactions by subcategory',
+                style: TextStyle(
+                  color: colorScheme.onSurface,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
               const SizedBox(height: 12),
-              _SelectionSummary(
-                key: const ValueKey('category-selection-detail'),
-                label: selectedCategory.label,
-                amount: selectedCategory.amount,
-                percentage: selectedCategory.amount / total,
-                currency: widget.currency,
-              ),
-              if (subcategorySlices.isNotEmpty) ...[
-                const SizedBox(height: 20),
-                Text(
-                  'By subcategory',
-                  style: TextStyle(
-                    color: colorScheme.onSurface,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Center(
-                  child: _InteractiveDoughnutChart(
-                    key: const ValueKey('subcategory-doughnut-chart'),
-                    slices: subcategorySlices,
-                    selectedIndex: _indexOf(
-                      subcategorySlices,
-                      _selectedSubcategory,
-                    ),
-                    total: subcategoryTotal,
-                    selectedSlice: selectedSubcategory,
-                    currency: widget.currency,
-                    onSliceSelected: (index) => setState(
-                      () => _selectedSubcategory = subcategorySlices[index].id,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                _SliceLegend(
+              Center(
+                child: _InteractiveDoughnutChart(
+                  key: const ValueKey('subcategory-doughnut-chart'),
                   slices: subcategorySlices,
-                  selectedId: _selectedSubcategory,
-                  keyPrefix: 'subcategory-slice',
-                  onSelected: (slice) =>
-                      setState(() => _selectedSubcategory = slice.id),
-                ),
-                if (selectedSubcategory != null) ...[
-                  const SizedBox(height: 12),
-                  _SelectionSummary(
-                    key: const ValueKey('subcategory-selection-detail'),
-                    label: selectedSubcategory.label,
-                    amount: selectedSubcategory.amount,
-                    percentage: selectedSubcategory.amount / subcategoryTotal,
-                    currency: widget.currency,
+                  selectedIndex: _indexOf(
+                    subcategorySlices,
+                    _selectedSubcategory,
                   ),
-                ],
+                  total: subcategoryTotal,
+                  selectedSlice: selectedSubcategory,
+                  currency: widget.currency,
+                  onSliceSelected: (index) => setState(
+                    () => _selectedSubcategory = subcategorySlices[index].id,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              _SliceLegend(
+                slices: subcategorySlices,
+                selectedId: _selectedSubcategory,
+                keyPrefix: 'subcategory-slice',
+                onSelected: (slice) =>
+                    setState(() => _selectedSubcategory = slice.id),
+              ),
+              if (selectedSubcategory != null) ...[
+                const SizedBox(height: 12),
+                _SelectionSummary(
+                  key: const ValueKey('subcategory-selection-detail'),
+                  label: selectedSubcategory.label,
+                  amount: selectedSubcategory.amount,
+                  percentage: selectedSubcategory.amount / subcategoryTotal,
+                  currency: widget.currency,
+                ),
               ],
             ],
           ],
@@ -217,31 +211,57 @@ class _TransactionBreakdownChartState extends State<TransactionBreakdownChart> {
   }
 
   List<_BreakdownSlice> _subcategorySlices(
-    String categoryId,
-    FinanceCategory category,
+    Map<String, FinanceCategory> categoriesById,
+    Set<String> duplicateCategoryNames,
     List<Color> palette,
   ) {
     final amounts = <String, double>{};
+    final subcategoryNames = <String, String>{};
     for (final transaction in widget.transactions) {
-      if (transaction.categoryId != categoryId) continue;
+      final category = categoriesById[transaction.categoryId];
+      if (category == null) continue;
+      final id = '${category.id}::${transaction.subcategory}';
       amounts.update(
-        transaction.subcategory,
+        id,
         (amount) => amount + transaction.amount,
         ifAbsent: () => transaction.amount,
       );
+      subcategoryNames[id] = transaction.subcategory;
     }
     final entries = amounts.entries.toList()
       ..sort((first, second) => second.value.compareTo(first.value));
-    return [
-      for (var index = 0; index < entries.length; index++)
+    final subcategoryCounts = <String, int>{};
+    for (final subcategory in subcategoryNames.values.toSet()) {
+      subcategoryCounts.update(
+        subcategory,
+        (count) => count + 1,
+        ifAbsent: () => 1,
+      );
+    }
+    final slices = <_BreakdownSlice>[];
+    for (var index = 0; index < entries.length; index++) {
+      final entry = entries[index];
+      final separatorIndex = entry.key.indexOf('::');
+      final categoryId = entry.key.substring(0, separatorIndex);
+      final category = categoriesById[categoryId]!;
+      final subcategory = subcategoryNames[entry.key]!;
+      final categoryLabel = _categoryLabel(
+        category,
+        duplicateCategoryNames,
+      );
+      slices.add(
         _BreakdownSlice(
-          id: entries[index].key,
-          label: entries[index].key,
-          amount: entries[index].value,
-          iconKey: category.iconKeyForSubcategory(entries[index].key),
+          id: entry.key,
+          label: subcategoryCounts[subcategory]! > 1
+              ? '$categoryLabel · $subcategory'
+              : subcategory,
+          amount: entry.value,
+          iconKey: category.iconKeyForSubcategory(subcategory),
           color: palette[index % palette.length],
         ),
-    ];
+      );
+    }
+    return slices;
   }
 }
 
@@ -249,6 +269,61 @@ String _categoryLabel(FinanceCategory category, Set<String> duplicateNames) =>
     duplicateNames.contains(category.name.toLowerCase())
         ? '${category.name} (${category.kind.label})'
         : category.name;
+
+class _CategoryFilters extends StatelessWidget {
+  const _CategoryFilters({
+    required this.categories,
+    required this.availableCategoryIds,
+    required this.categoryColors,
+    required this.selectedCategoryIds,
+    required this.onCategoryToggled,
+  });
+
+  final List<FinanceCategory> categories;
+  final Set<String> availableCategoryIds;
+  final Map<String, Color> categoryColors;
+  final Set<String> selectedCategoryIds;
+  final ValueChanged<String> onCategoryToggled;
+
+  @override
+  Widget build(BuildContext context) {
+    final counts = <String, int>{};
+    for (final category in categories) {
+      final name = category.name.toLowerCase();
+      counts.update(name, (count) => count + 1, ifAbsent: () => 1);
+    }
+    final duplicates = {
+      for (final entry in counts.entries)
+        if (entry.value > 1) entry.key,
+    };
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        for (final category in categories)
+          if (availableCategoryIds.contains(category.id))
+            FilterChip(
+              key: ValueKey('category-filter-${category.id}'),
+              selected: selectedCategoryIds.contains(category.id),
+              showCheckmark: false,
+              avatar: CircleAvatar(
+                radius: 6,
+                backgroundColor: categoryColors[category.id],
+              ),
+              label: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CategoryIconView(iconKey: category.iconKey, size: 16),
+                  const SizedBox(width: 6),
+                  Text(_categoryLabel(category, duplicates)),
+                ],
+              ),
+              onSelected: (_) => onCategoryToggled(category.id),
+            ),
+      ],
+    );
+  }
+}
 
 _BreakdownSlice? _findSlice(List<_BreakdownSlice> slices, String? id) {
   for (final slice in slices) {
@@ -276,6 +351,13 @@ List<Color> _chartPalette(ColorScheme colors) => [
       colors.primary,
       colors.tertiary,
     ];
+
+Color _categoryColor(int index) => HSVColor.fromAHSV(
+      1,
+      (index * 137.508) % 360,
+      .72,
+      .82,
+    ).toColor();
 
 class _BreakdownSlice {
   const _BreakdownSlice({

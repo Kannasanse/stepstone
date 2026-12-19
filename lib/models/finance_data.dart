@@ -198,6 +198,8 @@ class FinanceTransaction {
     this.isDraft = false,
     this.loanId,
     this.loanInstallmentIndex,
+    this.scheduledPaymentId,
+    this.scheduledPaymentOccurrence,
   }) : attachments = List.unmodifiable(attachments);
 
   final String id;
@@ -211,6 +213,8 @@ class FinanceTransaction {
   final bool isDraft;
   final String? loanId;
   final int? loanInstallmentIndex;
+  final String? scheduledPaymentId;
+  final DateTime? scheduledPaymentOccurrence;
 
   factory FinanceTransaction.create({
     String? id,
@@ -224,6 +228,8 @@ class FinanceTransaction {
     bool isDraft = false,
     String? loanId,
     int? loanInstallmentIndex,
+    String? scheduledPaymentId,
+    DateTime? scheduledPaymentOccurrence,
   }) {
     return FinanceTransaction(
       id: id ?? const Uuid().v4(),
@@ -237,6 +243,8 @@ class FinanceTransaction {
       isDraft: isDraft,
       loanId: loanId,
       loanInstallmentIndex: loanInstallmentIndex,
+      scheduledPaymentId: scheduledPaymentId,
+      scheduledPaymentOccurrence: scheduledPaymentOccurrence,
     );
   }
 
@@ -252,6 +260,8 @@ class FinanceTransaction {
         isDraft: value,
         loanId: loanId,
         loanInstallmentIndex: loanInstallmentIndex,
+        scheduledPaymentId: scheduledPaymentId,
+        scheduledPaymentOccurrence: scheduledPaymentOccurrence,
       );
 
   Map<String, Object?> toJson() => {
@@ -267,6 +277,9 @@ class FinanceTransaction {
         'isDraft': isDraft,
         'loanId': loanId,
         'loanInstallmentIndex': loanInstallmentIndex,
+        'scheduledPaymentId': scheduledPaymentId,
+        'scheduledPaymentOccurrence':
+            scheduledPaymentOccurrence?.toIso8601String(),
       };
 
   factory FinanceTransaction.fromJson(Map<String, Object?> json) {
@@ -285,6 +298,61 @@ class FinanceTransaction {
       isDraft: json['isDraft'] as bool? ?? false,
       loanId: json['loanId'] as String?,
       loanInstallmentIndex: json['loanInstallmentIndex'] as int?,
+      scheduledPaymentId: json['scheduledPaymentId'] as String?,
+      scheduledPaymentOccurrence: json['scheduledPaymentOccurrence'] == null
+          ? null
+          : DateTime.parse(json['scheduledPaymentOccurrence']! as String),
+    );
+  }
+}
+
+enum PreclosureAdjustment { reduceTenure, reduceEmi }
+
+class LoanPreclosure {
+  LoanPreclosure({
+    required this.id,
+    required double amount,
+    required DateTime date,
+    required this.adjustment,
+  })  : amount = (amount * 100).roundToDouble() / 100,
+        date = DateTime(date.year, date.month, date.day);
+
+  final String id;
+  final double amount;
+  final DateTime date;
+  final PreclosureAdjustment adjustment;
+
+  bool hasSameDetailsAs(LoanPreclosure other) =>
+      id == other.id &&
+      amount == other.amount &&
+      date == other.date &&
+      adjustment == other.adjustment;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'amount': amount,
+        'date': date.toIso8601String(),
+        'adjustment': adjustment.name,
+      };
+
+  factory LoanPreclosure.fromJson(Map<String, Object?> json) {
+    final amount = (json['amount']! as num).toDouble();
+    final roundedAmount = (amount * 100).roundToDouble() / 100;
+    final adjustmentName = json['adjustment']! as String;
+    final adjustment = PreclosureAdjustment.values.firstWhere(
+      (item) => item.name == adjustmentName,
+      orElse: () => throw const FormatException(
+        'Preclosure adjustment preference is invalid.',
+      ),
+    );
+    if (!amount.isFinite || roundedAmount <= 0) {
+      throw const FormatException('Preclosure amount must be greater than 0.');
+    }
+    return LoanPreclosure(
+      id: json['id']! as String,
+      amount: roundedAmount,
+      date: DateTime.parse(json['date']! as String),
+      adjustment: adjustment,
     );
   }
 }
@@ -292,19 +360,25 @@ class FinanceTransaction {
 class FinanceLoan {
   FinanceLoan({
     required this.id,
+    this.name = 'Loan',
+    this.description = '',
     required this.principal,
     required this.annualInterestRate,
     required this.tenureMonths,
     required this.startDate,
     required this.firstEmiDate,
-  });
+    List<LoanPreclosure> preclosures = const [],
+  }) : preclosures = List.unmodifiable(preclosures);
 
   final String id;
+  final String name;
+  final String description;
   final double principal;
   final double annualInterestRate;
   final int tenureMonths;
   final DateTime startDate;
   final DateTime firstEmiDate;
+  final List<LoanPreclosure> preclosures;
 
   double get emiAmount {
     final monthlyRate = annualInterestRate / 1200;
@@ -326,13 +400,29 @@ class FinanceLoan {
     );
   }
 
+  bool hasSameDetailsAs(FinanceLoan other) =>
+      id == other.id &&
+      name == other.name &&
+      description == other.description &&
+      principal == other.principal &&
+      annualInterestRate == other.annualInterestRate &&
+      tenureMonths == other.tenureMonths &&
+      startDate == other.startDate &&
+      firstEmiDate == other.firstEmiDate &&
+      preclosures.length == other.preclosures.length &&
+      List.generate(preclosures.length, (index) => index).every((index) =>
+          preclosures[index].hasSameDetailsAs(other.preclosures[index]));
+
   Map<String, Object?> toJson() => {
         'id': id,
+        'name': name,
+        'description': description,
         'principal': principal,
         'annualInterestRate': annualInterestRate,
         'tenureMonths': tenureMonths,
         'startDate': startDate.toIso8601String(),
         'firstEmiDate': firstEmiDate.toIso8601String(),
+        'preclosures': preclosures.map((item) => item.toJson()).toList(),
       };
 
   factory FinanceLoan.fromJson(Map<String, Object?> json) {
@@ -341,39 +431,233 @@ class FinanceLoan {
     final tenureMonths = json['tenureMonths']! as int;
     final startDate = DateTime.parse(json['startDate']! as String);
     final firstEmiDate = DateTime.parse(json['firstEmiDate']! as String);
+    final name = (json['name'] as String?)?.trim() ?? 'Loan';
+    final rawPreclosures = json['preclosures'];
+    if (rawPreclosures != null && rawPreclosures is! List<Object?>) {
+      throw const FormatException('Loan preclosures are invalid.');
+    }
+    final preclosures = (rawPreclosures as List<Object?>? ?? const [])
+        .map(
+          (item) => LoanPreclosure.fromJson(item! as Map<String, Object?>),
+        )
+        .toList();
     if (!principal.isFinite ||
         principal <= 0 ||
         !annualInterestRate.isFinite ||
         annualInterestRate < 0 ||
         tenureMonths < 1 ||
         tenureMonths > 600 ||
-        firstEmiDate.isBefore(startDate)) {
+        firstEmiDate.isBefore(startDate) ||
+        name.isEmpty) {
       throw const FormatException('Loan details are invalid.');
     }
     return FinanceLoan(
       id: json['id']! as String,
+      name: name,
+      description: json['description'] as String? ?? '',
       principal: principal,
       annualInterestRate: annualInterestRate,
       tenureMonths: tenureMonths,
       startDate: startDate,
       firstEmiDate: firstEmiDate,
+      preclosures: preclosures,
     );
   }
 }
+
+enum ScheduledPaymentRecurrence { oneTime, daily, monthly, yearly }
+
+class FinanceScheduledPayment {
+  FinanceScheduledPayment({
+    required this.id,
+    required String title,
+    required double amount,
+    required this.categoryId,
+    required this.subcategory,
+    required this.recurrence,
+    required DateTime startDate,
+    required DateTime nextDueDate,
+    this.isActive = true,
+  })  : title = title.trim(),
+        amount = (amount * 100).roundToDouble() / 100,
+        startDate = _dateOnly(startDate),
+        nextDueDate = _dateOnly(nextDueDate) {
+    if (this.title.isEmpty ||
+        !amount.isFinite ||
+        !this.amount.isFinite ||
+        this.amount <= 0 ||
+        categoryId.isEmpty ||
+        subcategory.isEmpty ||
+        this.nextDueDate.isBefore(this.startDate)) {
+      throw const FormatException('Scheduled payment details are invalid.');
+    }
+  }
+
+  final String id;
+  final String title;
+  final double amount;
+  final String categoryId;
+  final String subcategory;
+  final ScheduledPaymentRecurrence recurrence;
+  final DateTime startDate;
+  final DateTime nextDueDate;
+  final bool isActive;
+
+  FinanceScheduledPayment copyWith({
+    String? title,
+    double? amount,
+    String? categoryId,
+    String? subcategory,
+    ScheduledPaymentRecurrence? recurrence,
+    DateTime? startDate,
+    DateTime? nextDueDate,
+    bool? isActive,
+  }) =>
+      FinanceScheduledPayment(
+        id: id,
+        title: title ?? this.title,
+        amount: amount ?? this.amount,
+        categoryId: categoryId ?? this.categoryId,
+        subcategory: subcategory ?? this.subcategory,
+        recurrence: recurrence ?? this.recurrence,
+        startDate: startDate ?? this.startDate,
+        nextDueDate: nextDueDate ?? this.nextDueDate,
+        isActive: isActive ?? this.isActive,
+      );
+
+  DateTime? nextOccurrenceAfter(DateTime occurrence) {
+    if (recurrence == ScheduledPaymentRecurrence.oneTime) return null;
+    final index = _occurrenceIndex(occurrence);
+    var next = _occurrenceAt(index + 1);
+    if (!next.isAfter(occurrence)) next = _occurrenceAt(index + 2);
+    return next;
+  }
+
+  DateTime? nextUpcomingAfter(DateTime now) {
+    if (!isActive) return null;
+    if (recurrence == ScheduledPaymentRecurrence.oneTime) {
+      return nextDueDate.isAfter(now) ? nextDueDate : null;
+    }
+    if (nextDueDate.isAfter(now)) return nextDueDate;
+
+    final index = _occurrenceIndex(now);
+    var candidate = _occurrenceAt(index);
+    if (!candidate.isAfter(now)) candidate = _occurrenceAt(index + 1);
+    return candidate;
+  }
+
+  bool hasSameDetailsAs(FinanceScheduledPayment other) =>
+      id == other.id &&
+      title == other.title &&
+      amount == other.amount &&
+      categoryId == other.categoryId &&
+      subcategory == other.subcategory &&
+      recurrence == other.recurrence &&
+      startDate == other.startDate &&
+      nextDueDate == other.nextDueDate &&
+      isActive == other.isActive;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'title': title,
+        'amount': amount,
+        'categoryId': categoryId,
+        'subcategory': subcategory,
+        'recurrence': recurrence.name,
+        'startDate': startDate.toIso8601String(),
+        'nextDueDate': nextDueDate.toIso8601String(),
+        'isActive': isActive,
+      };
+
+  factory FinanceScheduledPayment.fromJson(Map<String, Object?> json) {
+    final recurrenceName = json['recurrence']! as String;
+    final recurrence = ScheduledPaymentRecurrence.values.firstWhere(
+      (item) => item.name == recurrenceName,
+      orElse: () => throw const FormatException(
+        'Scheduled payment recurrence is invalid.',
+      ),
+    );
+    return FinanceScheduledPayment(
+      id: json['id']! as String,
+      title: json['title']! as String,
+      amount: (json['amount']! as num).toDouble(),
+      categoryId: json['categoryId']! as String,
+      subcategory: json['subcategory']! as String,
+      recurrence: recurrence,
+      startDate: DateTime.parse(json['startDate']! as String),
+      nextDueDate: DateTime.parse(json['nextDueDate']! as String),
+      isActive: json['isActive'] as bool? ?? true,
+    );
+  }
+
+  int _occurrenceIndex(DateTime date) {
+    switch (recurrence) {
+      case ScheduledPaymentRecurrence.oneTime:
+        return 0;
+      case ScheduledPaymentRecurrence.daily:
+        final startUtc =
+            DateTime.utc(startDate.year, startDate.month, startDate.day);
+        final dateUtc = DateTime.utc(date.year, date.month, date.day);
+        final days = dateUtc.difference(startUtc).inDays;
+        return days < 0 ? 0 : days;
+      case ScheduledPaymentRecurrence.monthly:
+        final months =
+            (date.year - startDate.year) * 12 + date.month - startDate.month;
+        return months < 0 ? 0 : months;
+      case ScheduledPaymentRecurrence.yearly:
+        final years = date.year - startDate.year;
+        return years < 0 ? 0 : years;
+    }
+  }
+
+  DateTime _occurrenceAt(int index) {
+    switch (recurrence) {
+      case ScheduledPaymentRecurrence.oneTime:
+        return startDate;
+      case ScheduledPaymentRecurrence.daily:
+        return startDate.add(Duration(days: index));
+      case ScheduledPaymentRecurrence.monthly:
+        final month = DateTime(startDate.year, startDate.month + index);
+        final lastDay = DateTime(month.year, month.month + 1, 0).day;
+        return DateTime(
+          month.year,
+          month.month,
+          startDate.day <= lastDay ? startDate.day : lastDay,
+        );
+      case ScheduledPaymentRecurrence.yearly:
+        final lastDay = DateTime(
+          startDate.year + index,
+          startDate.month + 1,
+          0,
+        ).day;
+        return DateTime(
+          startDate.year + index,
+          startDate.month,
+          startDate.day <= lastDay ? startDate.day : lastDay,
+        );
+    }
+  }
+}
+
+DateTime _dateOnly(DateTime value) =>
+    DateTime(value.year, value.month, value.day);
 
 class FinanceData {
   FinanceData({
     required List<FinanceTransaction> transactions,
     required List<FinanceCategory> categories,
     List<FinanceLoan> loans = const [],
+    List<FinanceScheduledPayment> scheduledPayments = const [],
     this.themeMode = AppThemeMode.system,
   })  : transactions = List.unmodifiable(transactions),
         categories = List.unmodifiable(categories),
-        loans = List.unmodifiable(loans);
+        loans = List.unmodifiable(loans),
+        scheduledPayments = List.unmodifiable(scheduledPayments);
 
   final List<FinanceTransaction> transactions;
   final List<FinanceCategory> categories;
   final List<FinanceLoan> loans;
+  final List<FinanceScheduledPayment> scheduledPayments;
   final AppThemeMode themeMode;
 
   static FinanceData initial() =>
@@ -496,12 +780,14 @@ class FinanceData {
     List<FinanceTransaction>? transactions,
     List<FinanceCategory>? categories,
     List<FinanceLoan>? loans,
+    List<FinanceScheduledPayment>? scheduledPayments,
     AppThemeMode? themeMode,
   }) =>
       FinanceData(
         transactions: transactions ?? this.transactions,
         categories: categories ?? this.categories,
         loans: loans ?? this.loans,
+        scheduledPayments: scheduledPayments ?? this.scheduledPayments,
         themeMode: themeMode ?? this.themeMode,
       );
 
@@ -510,11 +796,18 @@ class FinanceData {
             transactions.map((transaction) => transaction.toJson()).toList(),
         'categories': categories.map((category) => category.toJson()).toList(),
         'loans': loans.map((loan) => loan.toJson()).toList(),
+        'scheduledPayments':
+            scheduledPayments.map((payment) => payment.toJson()).toList(),
         'themeMode': themeMode.name,
       };
 
   factory FinanceData.fromJson(Map<String, Object?> json) {
     final rawLoans = json['loans'];
+    final rawScheduledPayments = json['scheduledPayments'];
+    if (rawScheduledPayments != null &&
+        rawScheduledPayments is! List<Object?>) {
+      throw const FormatException('Scheduled payments are invalid.');
+    }
     return FinanceData(
       transactions: (json['transactions']! as List<Object?>)
           .map(
@@ -528,6 +821,12 @@ class FinanceData {
           .toList(),
       loans: (rawLoans is List<Object?> ? rawLoans : const [])
           .map((item) => FinanceLoan.fromJson(item! as Map<String, Object?>))
+          .toList(),
+      scheduledPayments: (rawScheduledPayments as List<Object?>? ?? const [])
+          .map(
+            (item) =>
+                FinanceScheduledPayment.fromJson(item! as Map<String, Object?>),
+          )
           .toList(),
       themeMode: AppThemeMode.values.firstWhere(
         (mode) => mode.name == json['themeMode'],
