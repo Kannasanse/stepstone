@@ -133,6 +133,7 @@ class FinanceHomeScreen extends StatefulWidget {
 class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
   late FinanceData _data = widget.initialData;
   TransactionKind? _filter;
+  int _selectedIndex = 0;
   bool _saving = false;
 
   Future<bool> _saveData(FinanceData next) async {
@@ -257,9 +258,7 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
     final expenses = _data.transactions
         .where((item) => item.kind == TransactionKind.expense)
         .fold<double>(0, (total, item) => total + item.amount);
-    final transactions = _data.transactions
-        .where((item) => _filter == null || item.kind == _filter)
-        .toList()
+    final transactions = [..._data.transactions]
       ..sort((a, b) => b.occurredAt.compareTo(a.occurredAt));
     final categoriesById = {
       for (final category in _data.categories) category.id: category,
@@ -267,105 +266,106 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Pocket Ledger',
-              style: TextStyle(fontWeight: FontWeight.w800),
-            ),
-            Text(
-              'Your money, in perspective',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w400),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Manage categories',
-            onPressed: _openCategories,
-            icon: const Icon(Icons.category_outlined),
-          ),
-          const SizedBox(width: 8),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
-              child: _OverviewCard(
-                balance: income - expenses,
-                income: income,
-                expenses: expenses,
-                currency: currency,
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
-              child: Row(
+        title: _selectedIndex == 0
+            ? const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Expanded(
-                    child: Text(
-                      'Transactions',
-                      style: TextStyle(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
+                  Text(
+                    'Pocket Ledger',
+                    style: TextStyle(fontWeight: FontWeight.w800),
                   ),
-                  _FilterChip(
-                    label: 'All',
-                    selected: _filter == null,
-                    onTap: () => setState(() => _filter = null),
-                  ),
-                  const SizedBox(width: 6),
-                  _FilterChip(
-                    label: 'Out',
-                    selected: _filter == TransactionKind.expense,
-                    onTap: () =>
-                        setState(() => _filter = TransactionKind.expense),
-                  ),
-                  const SizedBox(width: 6),
-                  _FilterChip(
-                    label: 'In',
-                    selected: _filter == TransactionKind.income,
-                    onTap: () =>
-                        setState(() => _filter = TransactionKind.income),
+                  Text(
+                    'Your money, in perspective',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w400),
                   ),
                 ],
+              )
+            : Text(_selectedIndex == 1 ? 'Transactions' : 'Settings'),
+      ),
+      body: IndexedStack(
+        index: _selectedIndex,
+        children: [
+          _DashboardTab(
+            income: income,
+            expenses: expenses,
+            transactions: transactions.take(4).toList(),
+            categoriesById: categoriesById,
+            currency: currency,
+            onSeeAll: () => setState(() => _selectedIndex = 1),
+            onEdit: _openForm,
+            onDelete: _deleteTransaction,
+          ),
+          _TransactionsTab(
+            transactions: transactions
+                .where((item) => _filter == null || item.kind == _filter)
+                .toList(),
+            allTransactions: _data.transactions,
+            categoriesById: categoriesById,
+            currency: currency,
+            filter: _filter,
+            onFilterChanged: (filter) => setState(() => _filter = filter),
+            onEdit: _openForm,
+            onDelete: _deleteTransaction,
+          ),
+          _SettingsTab(onManageCategories: _openCategories),
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        minimum: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+        child: Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(24),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: .10),
+                blurRadius: 22,
+                offset: const Offset(0, 5),
               ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(24),
+            child: NavigationBar(
+              height: 72,
+              elevation: 0,
+              backgroundColor: Colors.white,
+              indicatorColor: const Color(0xFFE2F0E8),
+              selectedIndex: _selectedIndex,
+              labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+              onDestinationSelected: (index) {
+                setState(() => _selectedIndex = index);
+              },
+              destinations: const [
+                NavigationDestination(
+                  icon: Icon(Icons.space_dashboard_outlined),
+                  selectedIcon: Icon(Icons.space_dashboard_rounded),
+                  label: 'Dashboard',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.receipt_long_outlined),
+                  selectedIcon: Icon(Icons.receipt_long_rounded),
+                  label: 'Transactions',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.settings_outlined),
+                  selectedIcon: Icon(Icons.settings_rounded),
+                  label: 'Settings',
+                ),
+              ],
             ),
-            Expanded(
-              child: transactions.isEmpty
-                  ? _EmptyState(
-                      hasTransactions: _data.transactions.isNotEmpty,
-                      onAdd: () => _openForm(),
-                    )
-                  : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 100),
-                      itemCount: transactions.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 10),
-                      itemBuilder: (context, index) {
-                        final transaction = transactions[index];
-                        return _TransactionTile(
-                          transaction: transaction,
-                          category: categoriesById[transaction.categoryId],
-                          currency: currency,
-                          onTap: () => _openForm(transaction),
-                          onDelete: () => _deleteTransaction(transaction),
-                        );
-                      },
-                    ),
-            ),
-          ],
+          ),
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _saving ? null : () => _openForm(),
-        icon: const Icon(Icons.add),
-        label: const Text('Add transaction'),
-      ),
+      floatingActionButton: _selectedIndex == 2
+          ? null
+          : FloatingActionButton.extended(
+              tooltip: 'Add transaction',
+              onPressed: _saving ? null : () => _openForm(),
+              icon: const Icon(Icons.add),
+              label: const Text('Add transaction'),
+            ),
     );
   }
 
@@ -377,6 +377,240 @@ String _formatCurrency(double amount) => NumberFormat.currency(
       symbol: '₹',
       decimalDigits: 2,
     ).format(amount);
+
+class _DashboardTab extends StatelessWidget {
+  const _DashboardTab({
+    required this.income,
+    required this.expenses,
+    required this.transactions,
+    required this.categoriesById,
+    required this.currency,
+    required this.onSeeAll,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final double income;
+  final double expenses;
+  final List<FinanceTransaction> transactions;
+  final Map<String, FinanceCategory> categoriesById;
+  final String Function(double) currency;
+  final VoidCallback onSeeAll;
+  final ValueChanged<FinanceTransaction> onEdit;
+  final ValueChanged<FinanceTransaction> onDelete;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          children: [
+            _OverviewCard(
+              balance: income - expenses,
+              income: income,
+              expenses: expenses,
+              currency: currency,
+            ),
+            const SizedBox(height: 22),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Recent activity',
+                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+                  ),
+                ),
+                TextButton(
+                  onPressed: onSeeAll,
+                  child: const Text('View all'),
+                ),
+              ],
+            ),
+            if (transactions.isEmpty)
+              SizedBox(
+                height: 300,
+                child: const _EmptyState(hasTransactions: false),
+              )
+            else
+              ...transactions.map(
+                (transaction) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _TransactionTile(
+                    transaction: transaction,
+                    category: categoriesById[transaction.categoryId],
+                    currency: currency,
+                    onTap: () => onEdit(transaction),
+                    onDelete: () => onDelete(transaction),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+}
+
+class _TransactionsTab extends StatelessWidget {
+  const _TransactionsTab({
+    required this.transactions,
+    required this.allTransactions,
+    required this.categoriesById,
+    required this.currency,
+    required this.filter,
+    required this.onFilterChanged,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final List<FinanceTransaction> transactions;
+  final List<FinanceTransaction> allTransactions;
+  final Map<String, FinanceCategory> categoriesById;
+  final String Function(double) currency;
+  final TransactionKind? filter;
+  final ValueChanged<TransactionKind?> onFilterChanged;
+  final ValueChanged<FinanceTransaction> onEdit;
+  final ValueChanged<FinanceTransaction> onDelete;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'All activity',
+                      style:
+                          TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  _FilterChip(
+                    label: 'All',
+                    selected: filter == null,
+                    onTap: () => onFilterChanged(null),
+                  ),
+                  const SizedBox(width: 6),
+                  _FilterChip(
+                    label: 'Out',
+                    selected: filter == TransactionKind.expense,
+                    onTap: () => onFilterChanged(TransactionKind.expense),
+                  ),
+                  const SizedBox(width: 6),
+                  _FilterChip(
+                    label: 'In',
+                    selected: filter == TransactionKind.income,
+                    onTap: () => onFilterChanged(TransactionKind.income),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: transactions.isEmpty
+                  ? _EmptyState(
+                      hasTransactions: allTransactions.isNotEmpty,
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                      itemCount: transactions.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (context, index) {
+                        final transaction = transactions[index];
+                        return _TransactionTile(
+                          transaction: transaction,
+                          category: categoriesById[transaction.categoryId],
+                          currency: currency,
+                          onTap: () => onEdit(transaction),
+                          onDelete: () => onDelete(transaction),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      );
+}
+
+class _SettingsTab extends StatelessWidget {
+  const _SettingsTab({required this.onManageCategories});
+
+  final VoidCallback onManageCategories;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          children: [
+            const Text(
+              'Make your ledger yours',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: const BorderSide(color: Color(0xFFE7EAE5)),
+              ),
+              child: ListTile(
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                leading: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE6F0EA),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Icon(
+                    Icons.category_outlined,
+                    color: Color(0xFF176B58),
+                  ),
+                ),
+                title: const Text(
+                  'Manage categories',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: const Text('Create categories and subcategories'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onManageCategories,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEAF2ED),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.lock_outline, color: Color(0xFF176B58)),
+                  SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Private by design',
+                          style: TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                        SizedBox(height: 4),
+                        Text(
+                          'Your transactions and attachments are stored on this device.',
+                          style: TextStyle(color: Color(0xFF5D6A62)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+}
 
 class _OverviewCard extends StatelessWidget {
   const _OverviewCard({
@@ -635,10 +869,9 @@ class _TransactionTile extends StatelessWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.hasTransactions, required this.onAdd});
+  const _EmptyState({required this.hasTransactions});
 
   final bool hasTransactions;
-  final VoidCallback onAdd;
 
   @override
   Widget build(BuildContext context) => Center(
@@ -677,14 +910,6 @@ class _EmptyState extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Color(0xFF737A75)),
               ),
-              if (!hasTransactions) ...[
-                const SizedBox(height: 18),
-                FilledButton.icon(
-                  onPressed: onAdd,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Add transaction'),
-                ),
-              ],
             ],
           ),
         ),

@@ -15,13 +15,33 @@ void main() {
     expect(find.text('Add transaction'), findsWidgets);
   });
 
+  testWidgets('bottom navigation switches between all three tabs',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+
+    expect(find.text('Recent activity'), findsOneWidget);
+    await tester.tap(find.text('Transactions').last);
+    await tester.pumpAndSettle();
+    expect(find.text('All activity'), findsOneWidget);
+
+    await tester.tap(find.text('Settings').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Manage categories'), findsOneWidget);
+
+    await tester.tap(find.text('Dashboard').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Recent activity'), findsOneWidget);
+  });
+
   testWidgets('records a categorized expense from the transaction form',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Add transaction'));
+    await tester.tap(find.byTooltip('Add transaction'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextFormField).first, '42.50');
     await tester.enterText(find.byType(TextFormField).last, 'Lunch');
@@ -41,7 +61,7 @@ void main() {
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Add transaction'));
+    await tester.tap(find.byTooltip('Add transaction'));
     await tester.pumpAndSettle();
     await tester.tap(find.byType(DropdownButtonFormField<String>).first);
     await tester.pumpAndSettle();
@@ -56,7 +76,9 @@ void main() {
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('Manage categories'));
+    await tester.tap(find.text('Settings').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manage categories'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -600));
     await tester.pumpAndSettle();
