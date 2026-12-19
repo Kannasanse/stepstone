@@ -9,10 +9,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'models/finance_data.dart';
 import 'services/account_backup_service.dart';
 import 'screens/category_manager_screen.dart';
+import 'screens/loan_manager_screen.dart';
 import 'screens/transaction_form_screen.dart';
 import 'services/attachment_storage.dart';
+import 'services/finance_csv_backup_service.dart';
 import 'services/finance_csv_importer.dart';
 import 'services/local_finance_store.dart';
+import 'services/loan_service.dart';
 import 'widgets/category_icon_pack.dart';
 import 'widgets/image_attachment_preview.dart';
 import 'widgets/loading_skeleton.dart';
@@ -38,7 +41,10 @@ class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
   Future<({FinanceData data, LocalFinanceStore store})> _load() async {
     final preferences = await SharedPreferences.getInstance();
     final store = LocalFinanceStore(preferences);
-    return (data: await store.load(), store: store);
+    final data = await store.load();
+    final withDueDrafts = LoanService.generateDueDrafts(data, DateTime.now());
+    if (!identical(withDueDrafts, data)) await store.save(withDueDrafts);
+    return (data: withDueDrafts, store: store);
   }
 
   @override
@@ -261,6 +267,47 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
     );
   }
 
+  Future<void> _openLoans() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => LoanManagerScreen(
+          initialLoans: _data.loans,
+          onChanged: _saveLoans,
+        ),
+      ),
+    );
+  }
+
+  Future<bool> _saveLoans(List<FinanceLoan> loans) async {
+    final loanIds = loans.map((loan) => loan.id).toSet();
+    final transactions = _data.transactions
+        .where(
+          (transaction) =>
+              !transaction.isDraft ||
+              transaction.loanId == null ||
+              loanIds.contains(transaction.loanId),
+        )
+        .toList();
+    final next = LoanService.generateDueDrafts(
+      _data.copyWith(loans: loans, transactions: transactions),
+      DateTime.now(),
+    );
+    return _saveData(next);
+  }
+
+  Future<void> _confirmDraft(FinanceTransaction draft) async {
+    if (!draft.isDraft) return;
+    final transactions = _data.transactions
+        .map(
+          (transaction) => transaction.id == draft.id
+              ? transaction.withDraftStatus(false)
+              : transaction,
+        )
+        .toList();
+    final saved = await _saveData(_data.copyWith(transactions: transactions));
+    if (saved && mounted) _showMessage('EMI transaction saved.');
+  }
+
   Future<void> _changeThemeMode(AppThemeMode mode) async {
     final saved = await _saveData(_data.copyWith(themeMode: mode));
     if (saved) widget.onThemeModeChanged(mode);
@@ -329,6 +376,76 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
     }
   }
 
+  Future<void> _backupCsvAccount() async {
+    try {
+      final path = await AccountBackupService().saveCsv(_data);
+      if (path != null && mounted) {
+        _showMessage('CSV account backup saved.');
+      }
+    } catch (error) {
+      if (mounted) _showMessage('Could not save the CSV backup: $error');
+    }
+  }
+
+  Future<void> _importCsvBackup() async {
+    try {
+      final selection = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['csv'],
+        withData: true,
+      );
+      if (selection == null || selection.files.isEmpty || !mounted) return;
+      final bytes = selection.files.single.bytes;
+      if (bytes == null) {
+        throw StateError('The selected CSV backup could not be read.');
+      }
+
+      final result = FinanceCsvBackupService.importBackup(
+        utf8.decode(bytes),
+        _data,
+      );
+      final additions =
+          result.addedTransactions + result.addedCategories + result.addedLoans;
+      final updates = result.updatedTransactions +
+          result.updatedCategories +
+          result.updatedLoans;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Merge account backup?'),
+          content: Text(
+            '$additions new records will be added and $updates matching records updated. '
+            'Local records absent from the backup remain. Image files themselves are not included in CSV backups.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Merge backup'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+
+      final withDueDrafts = LoanService.generateDueDrafts(
+        result.data,
+        DateTime.now(),
+      );
+      final saved = await _saveData(withDueDrafts);
+      if (saved && mounted) _showMessage('CSV account backup imported.');
+    } on CsvBackupException catch (error) {
+      if (mounted) _showMessage('CSV backup import failed: ${error.message}');
+    } on FormatException catch (error) {
+      if (mounted) _showMessage('The CSV backup is not valid UTF-8: $error');
+    } catch (error) {
+      if (mounted) _showMessage('Could not import the CSV backup: $error');
+    }
+  }
+
   void _showMessage(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -351,14 +468,20 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
   @override
   Widget build(BuildContext context) {
     final currency = _currency;
-    final income = _data.transactions
+    final transactions = _data.transactions
+        .where((item) => !item.isDraft)
+        .toList()
+      ..sort((a, b) => b.occurredAt.compareTo(a.occurredAt));
+    final pendingDrafts = _data.transactions
+        .where((item) => item.isDraft)
+        .toList()
+      ..sort((a, b) => a.occurredAt.compareTo(b.occurredAt));
+    final income = transactions
         .where((item) => item.kind == TransactionKind.income)
         .fold<double>(0, (total, item) => total + item.amount);
-    final expenses = _data.transactions
+    final expenses = transactions
         .where((item) => item.kind == TransactionKind.expense)
         .fold<double>(0, (total, item) => total + item.amount);
-    final transactions = [..._data.transactions]
-      ..sort((a, b) => b.occurredAt.compareTo(a.occurredAt));
     final categoriesById = {
       for (final category in _data.categories) category.id: category,
     };
@@ -383,12 +506,14 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
             onSeeAll: () => setState(() => _selectedIndex = 1),
             onEdit: _openForm,
             onDelete: _deleteTransaction,
+            pendingDrafts: pendingDrafts,
+            onApproveDraft: _confirmDraft,
           ),
           _TransactionsTab(
             transactions: transactions
                 .where((item) => _filter == null || item.kind == _filter)
                 .toList(),
-            allTransactions: _data.transactions,
+            allTransactions: transactions,
             categoriesById: categoriesById,
             currency: currency,
             filter: _filter,
@@ -400,8 +525,11 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
             themeMode: _data.themeMode,
             onThemeModeChanged: _changeThemeMode,
             onManageCategories: _openCategories,
+            onManageLoans: _openLoans,
             onImportCsv: _importCsv,
             onBackupAccount: _backupAccount,
+            onBackupCsvAccount: _backupCsvAccount,
+            onImportCsvBackup: _importCsvBackup,
           ),
         ],
       ),
@@ -485,6 +613,8 @@ class _DashboardTab extends StatelessWidget {
     required this.onSeeAll,
     required this.onEdit,
     required this.onDelete,
+    required this.pendingDrafts,
+    required this.onApproveDraft,
   });
 
   final double income;
@@ -497,6 +627,8 @@ class _DashboardTab extends StatelessWidget {
   final VoidCallback onSeeAll;
   final ValueChanged<FinanceTransaction> onEdit;
   final ValueChanged<FinanceTransaction> onDelete;
+  final List<FinanceTransaction> pendingDrafts;
+  final ValueChanged<FinanceTransaction> onApproveDraft;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -509,6 +641,14 @@ class _DashboardTab extends StatelessWidget {
               expenses: expenses,
               currency: currency,
             ),
+            if (pendingDrafts.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              _PendingEmiDrafts(
+                drafts: pendingDrafts,
+                currency: currency,
+                onApprove: onApproveDraft,
+              ),
+            ],
             const SizedBox(height: 22),
             Row(
               children: [
@@ -548,6 +688,81 @@ class _DashboardTab extends StatelessWidget {
           ],
         ),
       );
+}
+
+class _PendingEmiDrafts extends StatelessWidget {
+  const _PendingEmiDrafts({
+    required this.drafts,
+    required this.currency,
+    required this.onApprove,
+  });
+
+  final List<FinanceTransaction> drafts;
+  final String Function(double) currency;
+  final ValueChanged<FinanceTransaction> onApprove;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [colors.tertiaryContainer, colors.secondaryContainer],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'EMI drafts to review',
+            style: TextStyle(
+              color: colors.onTertiaryContainer,
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Confirm a draft to add it to your transactions.',
+            style: TextStyle(color: colors.onTertiaryContainer, fontSize: 12),
+          ),
+          const SizedBox(height: 10),
+          for (final draft in drafts)
+            Padding(
+              key: ValueKey('emi-draft-${draft.id}'),
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(
+                children: [
+                  const Icon(Icons.event_repeat_rounded, size: 20),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          DateFormat('MMMM yyyy').format(draft.occurredAt),
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        Text(currency(draft.amount)),
+                      ],
+                    ),
+                  ),
+                  FilledButton.tonal(
+                    key: ValueKey('confirm-emi-${draft.id}'),
+                    onPressed: () => onApprove(draft),
+                    child: const Text('Save'),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class _TransactionsTab extends StatelessWidget {
@@ -635,15 +850,21 @@ class _SettingsTab extends StatelessWidget {
     required this.themeMode,
     required this.onThemeModeChanged,
     required this.onManageCategories,
+    required this.onManageLoans,
     required this.onImportCsv,
     required this.onBackupAccount,
+    required this.onBackupCsvAccount,
+    required this.onImportCsvBackup,
   });
 
   final AppThemeMode themeMode;
   final ValueChanged<AppThemeMode> onThemeModeChanged;
   final VoidCallback onManageCategories;
+  final VoidCallback onManageLoans;
   final VoidCallback onImportCsv;
   final VoidCallback onBackupAccount;
+  final VoidCallback onBackupCsvAccount;
+  final VoidCallback onImportCsvBackup;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -670,7 +891,56 @@ class _SettingsTab extends StatelessWidget {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Save a JSON backup using Android’s file picker. Choose Google Drive as the destination; Google handles sign-in.',
+                      'Save your account as JSON or as a portable CSV backup. Choose Google Drive in the file picker to store a copy there.',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.end,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: onBackupAccount,
+                          icon: const Icon(Icons.data_object_outlined),
+                          label: const Text('JSON backup'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: onBackupCsvAccount,
+                          icon: const Icon(Icons.table_view_outlined),
+                          label: const Text('CSV backup'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: Theme.of(context).colorScheme.surface,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Restore or sync from CSV backup',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Merge a Talli account-backup CSV by record ID. Matching records update and local-only records stay. Image files are not included.',
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                         fontSize: 12,
@@ -679,10 +949,10 @@ class _SettingsTab extends StatelessWidget {
                     const SizedBox(height: 10),
                     Align(
                       alignment: Alignment.centerRight,
-                      child: FilledButton.icon(
-                        onPressed: onBackupAccount,
-                        icon: const Icon(Icons.cloud_upload_outlined),
-                        label: const Text('Back up now'),
+                      child: OutlinedButton.icon(
+                        onPressed: onImportCsvBackup,
+                        icon: const Icon(Icons.sync_alt_rounded),
+                        label: const Text('Import account backup'),
                       ),
                     ),
                   ],
@@ -727,6 +997,42 @@ class _SettingsTab extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: Theme.of(context).colorScheme.surface,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                leading: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.tertiaryContainer,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(
+                    Icons.account_balance_outlined,
+                    color: Theme.of(context).colorScheme.onTertiaryContainer,
+                  ),
+                ),
+                title: const Text(
+                  'Manage loans',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: const Text('Track EMI schedules and drafts'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onManageLoans,
               ),
             ),
             const SizedBox(height: 14),

@@ -35,17 +35,31 @@ void main() {
       ),
     );
 
-    expect(find.byKey(const ValueKey('category-pie-chart')), findsOneWidget);
-    expect(find.byKey(const ValueKey('subcategory-pie-chart')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('category-doughnut-chart')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('subcategory-doughnut-chart')),
+      findsNothing,
+    );
 
     final pieRect = tester.getRect(
-      find.byKey(const ValueKey('category-pie-chart')),
+      find.byKey(const ValueKey('category-doughnut-chart')),
     );
-    await tester.tapAt(Offset(pieRect.center.dx, pieRect.center.dy - 48));
+    await tester.tapAt(pieRect.center);
+    await tester.pumpAndSettle();
+    expect(
+        find.byKey(const ValueKey('category-selection-detail')), findsNothing);
+
+    await tester.tapAt(Offset(pieRect.center.dx, pieRect.center.dy - 108));
     await tester.pumpAndSettle();
 
     expect(find.text('Food & dining · ₹100.00 · 66.7%'), findsOneWidget);
-    expect(find.byKey(const ValueKey('subcategory-pie-chart')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('subcategory-doughnut-chart')),
+      findsOneWidget,
+    );
 
     final groceriesChip = find.byKey(
       const ValueKey('subcategory-slice-Groceries'),

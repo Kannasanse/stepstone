@@ -1,0 +1,229 @@
+import 'dart:convert';
+
+import '../models/finance_data.dart';
+import 'csv_codec.dart';
+
+class CsvBackupException implements Exception {
+  const CsvBackupException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class CsvBackupImportResult {
+  const CsvBackupImportResult({
+    required this.data,
+    required this.addedTransactions,
+    required this.updatedTransactions,
+    required this.addedCategories,
+    required this.updatedCategories,
+    required this.addedLoans,
+    required this.updatedLoans,
+  });
+
+  final FinanceData data;
+  final int addedTransactions;
+  final int updatedTransactions;
+  final int addedCategories;
+  final int updatedCategories;
+  final int addedLoans;
+  final int updatedLoans;
+}
+
+class FinanceCsvBackupService {
+  static const _header = ['recordType', 'id', 'payload'];
+  static const _maximumRows = 20000;
+
+  static String export(FinanceData data) {
+    final rows = <List<Object?>>[
+      _header,
+      [
+        'metadata',
+        'format',
+        jsonEncode({
+          'format': 'talli-csv-backup',
+          'version': 1,
+          'themeMode': data.themeMode.name,
+        }),
+      ],
+      for (final category in data.categories)
+        ['category', category.id, jsonEncode(category.toJson())],
+      for (final transaction in data.transactions)
+        [
+          'transaction',
+          transaction.id,
+          jsonEncode({...transaction.toJson(), 'attachments': <Object?>[]}),
+        ],
+      for (final loan in data.loans)
+        ['loan', loan.id, jsonEncode(loan.toJson())],
+    ];
+    return CsvCodec.encode(rows);
+  }
+
+  static CsvBackupImportResult importBackup(
+    String input,
+    FinanceData current,
+  ) {
+    late final List<List<String>> rows;
+    try {
+      rows = CsvCodec.decode(input);
+    } on FormatException catch (error) {
+      throw CsvBackupException(error.message.toString());
+    }
+    if (rows.isEmpty) {
+      throw const CsvBackupException('The CSV backup is empty.');
+    }
+    if (rows.length > _maximumRows + 1) {
+      throw const CsvBackupException(
+        'The CSV backup contains too many records.',
+      );
+    }
+    if (rows.first.length != _header.length ||
+        !_header
+            .every((header) => rows.first[_header.indexOf(header)] == header)) {
+      throw const CsvBackupException(
+        'This is not a Talli CSV backup. Use the account-backup CSV file.',
+      );
+    }
+
+    final categories = {for (final item in current.categories) item.id: item};
+    final transactions = {
+      for (final item in current.transactions) item.id: item,
+    };
+    final loans = {for (final item in current.loans) item.id: item};
+    var themeMode = current.themeMode;
+    var foundMetadata = false;
+    var addedTransactions = 0;
+    var updatedTransactions = 0;
+    var addedCategories = 0;
+    var updatedCategories = 0;
+    var addedLoans = 0;
+    var updatedLoans = 0;
+
+    for (var index = 1; index < rows.length; index++) {
+      final row = rows[index];
+      if (row.every((value) => value.trim().isEmpty)) continue;
+      if (row.length != _header.length) {
+        throw CsvBackupException(
+          'Row ${index + 1}: expected ${_header.length} columns.',
+        );
+      }
+      final type = row[0];
+      final id = row[1];
+      final payload = row[2];
+      if (id.isEmpty || payload.isEmpty) {
+        throw CsvBackupException(
+          'Row ${index + 1}: record ID and payload are required.',
+        );
+      }
+
+      try {
+        final value = jsonDecode(payload);
+        if (value is! Map<String, Object?>) {
+          throw const FormatException('Record payload must be a JSON object.');
+        }
+        switch (type) {
+          case 'metadata':
+            if (foundMetadata || id != 'format') {
+              throw const FormatException('Invalid backup metadata record.');
+            }
+            if (value['format'] != 'talli-csv-backup' ||
+                value['version'] != 1) {
+              throw const FormatException(
+                'This Talli backup version is not supported.',
+              );
+            }
+            final mode = value['themeMode'];
+            if (mode is String) {
+              themeMode = AppThemeMode.values.firstWhere(
+                (item) => item.name == mode,
+                orElse: () => throw const FormatException(
+                  'Backup contains an invalid theme mode.',
+                ),
+              );
+            }
+            foundMetadata = true;
+          case 'category':
+            final category = FinanceCategory.fromJson(value);
+            _validateRecordId(id, category.id);
+            if (categories.containsKey(id)) {
+              updatedCategories++;
+            } else {
+              addedCategories++;
+            }
+            categories[id] = category;
+          case 'transaction':
+            var transaction = FinanceTransaction.fromJson(value);
+            _validateRecordId(id, transaction.id);
+            if (transactions.containsKey(id)) {
+              updatedTransactions++;
+              final existing = transactions[id]!;
+              if (transaction.attachments.isEmpty &&
+                  existing.attachments.isNotEmpty) {
+                transaction = FinanceTransaction(
+                  id: transaction.id,
+                  kind: transaction.kind,
+                  amount: transaction.amount,
+                  categoryId: transaction.categoryId,
+                  subcategory: transaction.subcategory,
+                  description: transaction.description,
+                  occurredAt: transaction.occurredAt,
+                  attachments: existing.attachments,
+                  isDraft: transaction.isDraft,
+                  loanId: transaction.loanId,
+                  loanInstallmentIndex: transaction.loanInstallmentIndex,
+                );
+              }
+            } else {
+              addedTransactions++;
+            }
+            transactions[id] = transaction;
+          case 'loan':
+            final loan = FinanceLoan.fromJson(value);
+            _validateRecordId(id, loan.id);
+            if (loans.containsKey(id)) {
+              updatedLoans++;
+            } else {
+              addedLoans++;
+            }
+            loans[id] = loan;
+          default:
+            throw FormatException('Unknown record type "$type".');
+        }
+      } on FormatException catch (error) {
+        throw CsvBackupException('Row ${index + 1}: ${error.message}');
+      } on TypeError catch (error) {
+        throw CsvBackupException(
+          'Row ${index + 1}: the backup record has invalid fields ($error).',
+        );
+      }
+    }
+
+    if (!foundMetadata) {
+      throw const CsvBackupException('Backup metadata is missing.');
+    }
+
+    return CsvBackupImportResult(
+      data: current.copyWith(
+        transactions: transactions.values.toList(),
+        categories: categories.values.toList(),
+        loans: loans.values.toList(),
+        themeMode: themeMode,
+      ),
+      addedTransactions: addedTransactions,
+      updatedTransactions: updatedTransactions,
+      addedCategories: addedCategories,
+      updatedCategories: updatedCategories,
+      addedLoans: addedLoans,
+      updatedLoans: updatedLoans,
+    );
+  }
+
+  static void _validateRecordId(String rowId, String payloadId) {
+    if (rowId != payloadId) {
+      throw const FormatException('Record ID does not match its payload.');
+    }
+  }
+}

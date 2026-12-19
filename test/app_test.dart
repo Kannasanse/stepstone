@@ -84,16 +84,29 @@ void main() {
     await tester.tap(find.text('Settings').last);
     await tester.pumpAndSettle();
 
-    await _scrollSettings(tester, distance: 300);
-    await tester.ensureVisible(find.text('Dark'));
-    await tester.tap(find.text('Dark'));
+    await _scrollSettings(tester, distance: 1000);
+    final themeSelector = find.byType(SegmentedButton<AppThemeMode>);
+    await tester.ensureVisible(themeSelector);
+    var selectorRect = tester.getRect(themeSelector);
+    await tester.tapAt(
+      Offset(
+        selectorRect.left + selectorRect.width * 5 / 6,
+        selectorRect.center.dy,
+      ),
+    );
     await tester.pumpAndSettle();
     expect(
       Theme.of(tester.element(find.text('Appearance'))).brightness,
       Brightness.dark,
     );
 
-    await tester.tap(find.text('Light'));
+    selectorRect = tester.getRect(themeSelector);
+    await tester.tapAt(
+      Offset(
+        selectorRect.left + selectorRect.width / 2,
+        selectorRect.center.dy,
+      ),
+    );
     await tester.pumpAndSettle();
     expect(
       Theme.of(tester.element(find.text('Appearance'))).brightness,
@@ -102,9 +115,14 @@ void main() {
 
     tester.binding.platformDispatcher.platformBrightnessTestValue =
         Brightness.dark;
-    await _scrollSettings(tester, distance: 300);
-    await tester.ensureVisible(find.text('System'));
-    await tester.tap(find.text('System'));
+    await tester.ensureVisible(themeSelector);
+    selectorRect = tester.getRect(themeSelector);
+    await tester.tapAt(
+      Offset(
+        selectorRect.left + selectorRect.width / 6,
+        selectorRect.center.dy,
+      ),
+    );
     await tester.pumpAndSettle();
     expect(
       Theme.of(tester.element(find.text('Appearance'))).brightness,
@@ -132,6 +150,73 @@ void main() {
     expect(find.text('Lunch'), findsOneWidget);
     expect(find.text('Food & dining · Groceries'), findsOneWidget);
     expect(find.textContaining('Groceries'), findsOneWidget);
+  });
+
+  testWidgets('creates a loan with an estimated monthly EMI', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Settings').last);
+    await tester.pumpAndSettle();
+    await _scrollSettings(tester, distance: 300);
+    await tester.ensureVisible(find.text('Manage loans'));
+    await tester.tap(find.text('Manage loans'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add loan'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+        find.byKey(const ValueKey('loan-principal')), '100000');
+    await tester.enterText(
+      find.byKey(const ValueKey('loan-interest-rate')),
+      '12',
+    );
+    await tester.enterText(find.byKey(const ValueKey('loan-tenure')), '12');
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('₹8,884.88'), findsOneWidget);
+    await tester.drag(find.byType(ListView).last, const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save loan'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Loan 1'), findsOneWidget);
+    expect(find.textContaining('12.0% p.a.'), findsOneWidget);
+  });
+
+  testWidgets('EMI drafts enter the ledger only after user confirmation', (
+    tester,
+  ) async {
+    final today = DateTime.now();
+    final loan = FinanceLoan(
+      id: 'loan-current',
+      principal: 12000,
+      annualInterestRate: 0,
+      tenureMonths: 12,
+      startDate: DateTime(today.year, today.month, 1),
+      firstEmiDate: DateTime(today.year, today.month, 1),
+    );
+    final data = FinanceData(
+      transactions: const [],
+      categories: FinanceData.defaultCategories(),
+      loans: [loan],
+    );
+    SharedPreferences.setMockInitialValues({
+      'finance_tracker_data_v1': jsonEncode(data.toJson()),
+    });
+
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+    expect(find.text('EMI drafts to review'), findsOneWidget);
+    expect(find.text('Loan EMI'), findsNothing);
+
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('EMI drafts to review'), findsNothing);
+    expect(find.text('Loan EMI'), findsOneWidget);
   });
 
   testWidgets('income amounts are green and expense amounts are red', (

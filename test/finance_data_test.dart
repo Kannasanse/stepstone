@@ -59,6 +59,43 @@ void main() {
       expect(restored.themeMode, AppThemeMode.dark);
     });
 
+    test('round trips loans and pending EMI transaction metadata', () {
+      final loan = FinanceLoan(
+        id: 'loan-1',
+        principal: 90000,
+        annualInterestRate: 10.5,
+        tenureMonths: 36,
+        startDate: DateTime(2026, 1, 5),
+        firstEmiDate: DateTime(2026, 2, 5),
+      );
+      final original = FinanceData(
+        transactions: [
+          FinanceTransaction.create(
+            id: 'draft-1',
+            kind: TransactionKind.expense,
+            amount: loan.emiAmount,
+            categoryId: 'expense_loans',
+            subcategory: 'EMI',
+            description: 'Loan EMI',
+            occurredAt: loan.firstEmiDate,
+            attachments: const [],
+            isDraft: true,
+            loanId: loan.id,
+            loanInstallmentIndex: 0,
+          ),
+        ],
+        categories: FinanceData.defaultCategories(),
+        loans: [loan],
+      );
+
+      final restored = FinanceData.fromJson(original.toJson());
+
+      expect(restored.loans.single.toJson(), loan.toJson());
+      expect(restored.transactions.single.isDraft, isTrue);
+      expect(restored.transactions.single.loanId, loan.id);
+      expect(restored.transactions.single.loanInstallmentIndex, 0);
+    });
+
     test('custom subcategories are unique without changing built-in data', () {
       final category = FinanceData.defaultCategories().first;
       final updated =

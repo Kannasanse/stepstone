@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:uuid/uuid.dart';
 
 enum TransactionKind { expense, income }
@@ -193,6 +195,9 @@ class FinanceTransaction {
     required this.description,
     required this.occurredAt,
     required List<AttachmentRef> attachments,
+    this.isDraft = false,
+    this.loanId,
+    this.loanInstallmentIndex,
   }) : attachments = List.unmodifiable(attachments);
 
   final String id;
@@ -203,6 +208,9 @@ class FinanceTransaction {
   final String description;
   final DateTime occurredAt;
   final List<AttachmentRef> attachments;
+  final bool isDraft;
+  final String? loanId;
+  final int? loanInstallmentIndex;
 
   factory FinanceTransaction.create({
     String? id,
@@ -213,6 +221,9 @@ class FinanceTransaction {
     required String description,
     required DateTime occurredAt,
     required List<AttachmentRef> attachments,
+    bool isDraft = false,
+    String? loanId,
+    int? loanInstallmentIndex,
   }) {
     return FinanceTransaction(
       id: id ?? const Uuid().v4(),
@@ -223,8 +234,25 @@ class FinanceTransaction {
       description: description,
       occurredAt: occurredAt,
       attachments: attachments,
+      isDraft: isDraft,
+      loanId: loanId,
+      loanInstallmentIndex: loanInstallmentIndex,
     );
   }
+
+  FinanceTransaction withDraftStatus(bool value) => FinanceTransaction(
+        id: id,
+        kind: kind,
+        amount: amount,
+        categoryId: categoryId,
+        subcategory: subcategory,
+        description: description,
+        occurredAt: occurredAt,
+        attachments: attachments,
+        isDraft: value,
+        loanId: loanId,
+        loanInstallmentIndex: loanInstallmentIndex,
+      );
 
   Map<String, Object?> toJson() => {
         'id': id,
@@ -236,9 +264,13 @@ class FinanceTransaction {
         'occurredAt': occurredAt.toIso8601String(),
         'attachments':
             attachments.map((attachment) => attachment.toJson()).toList(),
+        'isDraft': isDraft,
+        'loanId': loanId,
+        'loanInstallmentIndex': loanInstallmentIndex,
       };
 
   factory FinanceTransaction.fromJson(Map<String, Object?> json) {
+    final rawAttachments = json['attachments'];
     return FinanceTransaction(
       id: json['id']! as String,
       kind: TransactionKindLabel.fromJson(json['kind']),
@@ -247,9 +279,84 @@ class FinanceTransaction {
       subcategory: json['subcategory']! as String,
       description: json['description']! as String,
       occurredAt: DateTime.parse(json['occurredAt']! as String),
-      attachments: (json['attachments']! as List<Object?>)
+      attachments: (rawAttachments is List<Object?> ? rawAttachments : const [])
           .map((item) => AttachmentRef.fromJson(item! as Map<String, Object?>))
           .toList(),
+      isDraft: json['isDraft'] as bool? ?? false,
+      loanId: json['loanId'] as String?,
+      loanInstallmentIndex: json['loanInstallmentIndex'] as int?,
+    );
+  }
+}
+
+class FinanceLoan {
+  FinanceLoan({
+    required this.id,
+    required this.principal,
+    required this.annualInterestRate,
+    required this.tenureMonths,
+    required this.startDate,
+    required this.firstEmiDate,
+  });
+
+  final String id;
+  final double principal;
+  final double annualInterestRate;
+  final int tenureMonths;
+  final DateTime startDate;
+  final DateTime firstEmiDate;
+
+  double get emiAmount {
+    final monthlyRate = annualInterestRate / 1200;
+    final installment = monthlyRate == 0
+        ? principal / tenureMonths
+        : principal *
+            monthlyRate /
+            (1 - math.pow(1 + monthlyRate, -tenureMonths));
+    return (installment * 100).roundToDouble() / 100;
+  }
+
+  DateTime emiDateForInstallment(int index) {
+    final month = DateTime(firstEmiDate.year, firstEmiDate.month + index);
+    final lastDay = DateTime(month.year, month.month + 1, 0).day;
+    return DateTime(
+      month.year,
+      month.month,
+      firstEmiDate.day <= lastDay ? firstEmiDate.day : lastDay,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'principal': principal,
+        'annualInterestRate': annualInterestRate,
+        'tenureMonths': tenureMonths,
+        'startDate': startDate.toIso8601String(),
+        'firstEmiDate': firstEmiDate.toIso8601String(),
+      };
+
+  factory FinanceLoan.fromJson(Map<String, Object?> json) {
+    final principal = (json['principal']! as num).toDouble();
+    final annualInterestRate = (json['annualInterestRate']! as num).toDouble();
+    final tenureMonths = json['tenureMonths']! as int;
+    final startDate = DateTime.parse(json['startDate']! as String);
+    final firstEmiDate = DateTime.parse(json['firstEmiDate']! as String);
+    if (!principal.isFinite ||
+        principal <= 0 ||
+        !annualInterestRate.isFinite ||
+        annualInterestRate < 0 ||
+        tenureMonths < 1 ||
+        tenureMonths > 600 ||
+        firstEmiDate.isBefore(startDate)) {
+      throw const FormatException('Loan details are invalid.');
+    }
+    return FinanceLoan(
+      id: json['id']! as String,
+      principal: principal,
+      annualInterestRate: annualInterestRate,
+      tenureMonths: tenureMonths,
+      startDate: startDate,
+      firstEmiDate: firstEmiDate,
     );
   }
 }
@@ -258,12 +365,15 @@ class FinanceData {
   FinanceData({
     required List<FinanceTransaction> transactions,
     required List<FinanceCategory> categories,
+    List<FinanceLoan> loans = const [],
     this.themeMode = AppThemeMode.system,
   })  : transactions = List.unmodifiable(transactions),
-        categories = List.unmodifiable(categories);
+        categories = List.unmodifiable(categories),
+        loans = List.unmodifiable(loans);
 
   final List<FinanceTransaction> transactions;
   final List<FinanceCategory> categories;
+  final List<FinanceLoan> loans;
   final AppThemeMode themeMode;
 
   static FinanceData initial() =>
@@ -372,16 +482,26 @@ class FinanceData {
             'Miscellaneous': 'receipt',
           },
         ),
+        FinanceCategory(
+          id: 'expense_loans',
+          name: 'Loans & debt',
+          kind: TransactionKind.expense,
+          subcategories: ['EMI'],
+          iconKey: 'payments',
+          subcategoryIconKeys: {'EMI': 'payments'},
+        ),
       ];
 
   FinanceData copyWith({
     List<FinanceTransaction>? transactions,
     List<FinanceCategory>? categories,
+    List<FinanceLoan>? loans,
     AppThemeMode? themeMode,
   }) =>
       FinanceData(
         transactions: transactions ?? this.transactions,
         categories: categories ?? this.categories,
+        loans: loans ?? this.loans,
         themeMode: themeMode ?? this.themeMode,
       );
 
@@ -389,23 +509,30 @@ class FinanceData {
         'transactions':
             transactions.map((transaction) => transaction.toJson()).toList(),
         'categories': categories.map((category) => category.toJson()).toList(),
+        'loans': loans.map((loan) => loan.toJson()).toList(),
         'themeMode': themeMode.name,
       };
 
-  factory FinanceData.fromJson(Map<String, Object?> json) => FinanceData(
-        transactions: (json['transactions']! as List<Object?>)
-            .map(
-              (item) =>
-                  FinanceTransaction.fromJson(item! as Map<String, Object?>),
-            )
-            .toList(),
-        categories: (json['categories']! as List<Object?>)
-            .map((item) =>
-                FinanceCategory.fromJson(item! as Map<String, Object?>))
-            .toList(),
-        themeMode: AppThemeMode.values.firstWhere(
-          (mode) => mode.name == json['themeMode'],
-          orElse: () => AppThemeMode.system,
-        ),
-      );
+  factory FinanceData.fromJson(Map<String, Object?> json) {
+    final rawLoans = json['loans'];
+    return FinanceData(
+      transactions: (json['transactions']! as List<Object?>)
+          .map(
+            (item) =>
+                FinanceTransaction.fromJson(item! as Map<String, Object?>),
+          )
+          .toList(),
+      categories: (json['categories']! as List<Object?>)
+          .map(
+              (item) => FinanceCategory.fromJson(item! as Map<String, Object?>))
+          .toList(),
+      loans: (rawLoans is List<Object?> ? rawLoans : const [])
+          .map((item) => FinanceLoan.fromJson(item! as Map<String, Object?>))
+          .toList(),
+      themeMode: AppThemeMode.values.firstWhere(
+        (mode) => mode.name == json['themeMode'],
+        orElse: () => AppThemeMode.system,
+      ),
+    );
+  }
 }
