@@ -31,6 +31,20 @@ Upcoming payments appear on the dashboard, while due payments stay as drafts
 until reviewed and confirmed as transactions. Transaction titles are required
 when saving.
 
+Spend analyser is an optional Google Gemini feature. Add and validate your own
+API key in Settings; it is stored in Android secure storage and can be removed
+there. Analysis requires an internet connection and is sent only after you tap
+Analyze. The request contains monthly expense totals and anonymous groups for
+built-in everyday categories, excluding income, loans, investments, custom
+categories, descriptions, names, transaction IDs, exact dates, and attachments.
+Google's API terms and any associated usage charges apply.
+
+The Spend analyser's **Ask more** chat can answer only from anonymized Talli
+expense and income totals, loan summaries, and upcoming scheduled-payment
+summaries. It excludes investments, custom categories, names, descriptions,
+record IDs, exact dates, and attachments; questions outside that app data are
+declined. Avoid including personal details in chat questions.
+
 ## Run
 
 Install the Flutter stable SDK and Android Studio with an Android SDK, then run:

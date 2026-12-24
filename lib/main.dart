@@ -8,7 +8,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models/finance_data.dart';
 import 'models/dashboard_range.dart';
+import 'screens/gemini_settings_screen.dart';
 import 'services/account_backup_service.dart';
+import 'screens/spend_analyser_screen.dart';
 import 'screens/category_manager_screen.dart';
 import 'screens/loan_manager_screen.dart';
 import 'screens/scheduled_payments_screen.dart';
@@ -16,6 +18,7 @@ import 'screens/transaction_form_screen.dart';
 import 'services/attachment_storage.dart';
 import 'services/finance_csv_backup_service.dart';
 import 'services/finance_csv_importer.dart';
+import 'services/gemini_ai_service.dart';
 import 'services/loan_amortization.dart';
 import 'services/local_finance_store.dart';
 import 'services/loan_service.dart';
@@ -27,6 +30,7 @@ import 'widgets/loading_skeleton.dart';
 import 'widgets/transaction_breakdown_chart.dart';
 
 const _dashboardWidgetOrderPreferenceKey = 'dashboard_widget_order_v1';
+const _geminiConfiguredPreferenceKey = 'gemini_ai_configured_v1';
 const _defaultDashboardWidgetOrder = [
   'overview',
   'upcoming',
@@ -53,18 +57,23 @@ void main() {
 }
 
 class FinanceTrackerApp extends StatefulWidget {
-  const FinanceTrackerApp({super.key});
+  const FinanceTrackerApp({this.geminiAiService, super.key});
+
+  final GeminiAiService? geminiAiService;
 
   @override
   State<FinanceTrackerApp> createState() => _FinanceTrackerAppState();
 }
 
 class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
+  late final GeminiAiService _geminiAiService =
+      widget.geminiAiService ?? GeminiAiService();
   late final Future<
       ({
         FinanceData data,
         LocalFinanceStore store,
-        List<String> dashboardWidgetOrder
+        List<String> dashboardWidgetOrder,
+        bool geminiConfigured
       })> _startup = _load();
   AppThemeMode? _themeModeOverride;
 
@@ -72,7 +81,8 @@ class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
       ({
         FinanceData data,
         LocalFinanceStore store,
-        List<String> dashboardWidgetOrder
+        List<String> dashboardWidgetOrder,
+        bool geminiConfigured
       })> _load() async {
     final preferences = await SharedPreferences.getInstance();
     final store = LocalFinanceStore(preferences);
@@ -88,6 +98,8 @@ class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
       dashboardWidgetOrder: _normalizeDashboardWidgetOrder(
         preferences.getStringList(_dashboardWidgetOrderPreferenceKey),
       ),
+      geminiConfigured:
+          preferences.getBool(_geminiConfiguredPreferenceKey) ?? false,
     );
   }
 
@@ -96,7 +108,8 @@ class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
           ({
             FinanceData data,
             LocalFinanceStore store,
-            List<String> dashboardWidgetOrder
+            List<String> dashboardWidgetOrder,
+            bool geminiConfigured
           })>(
         future: _startup,
         builder: (context, snapshot) {
@@ -118,6 +131,9 @@ class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
                         store: snapshot.data!.store,
                         initialDashboardWidgetOrder:
                             snapshot.data!.dashboardWidgetOrder,
+                        initialGeminiConfigured:
+                            snapshot.data!.geminiConfigured,
+                        geminiAiService: _geminiAiService,
                         onThemeModeChanged: (mode) {
                           setState(() => _themeModeOverride = mode);
                         },
@@ -204,6 +220,8 @@ class FinanceHomeScreen extends StatefulWidget {
     required this.initialData,
     required this.store,
     required this.initialDashboardWidgetOrder,
+    required this.initialGeminiConfigured,
+    required this.geminiAiService,
     required this.onThemeModeChanged,
     super.key,
   });
@@ -211,6 +229,8 @@ class FinanceHomeScreen extends StatefulWidget {
   final FinanceData initialData;
   final LocalFinanceStore store;
   final List<String> initialDashboardWidgetOrder;
+  final bool initialGeminiConfigured;
+  final GeminiAiService geminiAiService;
   final ValueChanged<AppThemeMode> onThemeModeChanged;
 
   @override
@@ -225,6 +245,7 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
   bool _saving = false;
   final Set<String> _selectedCategoryIds = {};
   late List<String> _dashboardWidgetOrder;
+  late bool _geminiConfigured = widget.initialGeminiConfigured;
 
   @override
   void initState() {
@@ -344,6 +365,41 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
           initialPayments: _data.scheduledPayments,
           categories: _data.categories,
           onChanged: _saveScheduledPayments,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openGeminiSettings() async {
+    final configured = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => GeminiSettingsScreen(service: widget.geminiAiService),
+      ),
+    );
+    if (configured == null || !mounted) return;
+    setState(() => _geminiConfigured = configured);
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final saved = await preferences.setBool(
+        _geminiConfiguredPreferenceKey,
+        configured,
+      );
+      if (!saved) throw StateError('Gemini setting was not saved.');
+    } catch (error) {
+      if (mounted) {
+        _showMessage(
+          'Gemini key is saved, but its enabled state could not be saved: $error',
+        );
+      }
+    }
+  }
+
+  Future<void> _openSpendAnalyser() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => SpendAnalyserScreen(
+          data: _data,
+          service: widget.geminiAiService,
         ),
       ),
     );
@@ -773,6 +829,8 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
           _SettingsTab(
             themeMode: _data.themeMode,
             onThemeModeChanged: _changeThemeMode,
+            geminiConfigured: _geminiConfigured,
+            onManageGemini: _openGeminiSettings,
             onManageCategories: _openCategories,
             onManageLoans: _openLoans,
             onManageScheduledPayments: _openScheduledPayments,
@@ -833,12 +891,34 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
       ),
       floatingActionButton: _selectedIndex == 2
           ? null
-          : FloatingActionButton.extended(
-              tooltip: 'Add transaction',
-              onPressed: _saving ? null : () => _openForm(),
-              icon: const Icon(Icons.add),
-              label: const Text('Add transaction'),
-            ),
+          : _geminiConfigured
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    FloatingActionButton.extended(
+                      heroTag: 'spend-analyser',
+                      tooltip: 'Spend analyser',
+                      onPressed: _openSpendAnalyser,
+                      icon: const Icon(Icons.auto_awesome_rounded),
+                      label: const Text('Spend analyser'),
+                    ),
+                    const SizedBox(height: 12),
+                    FloatingActionButton.extended(
+                      heroTag: 'add-transaction',
+                      tooltip: 'Add transaction',
+                      onPressed: _saving ? null : () => _openForm(),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Add transaction'),
+                    ),
+                  ],
+                )
+              : FloatingActionButton.extended(
+                  tooltip: 'Add transaction',
+                  onPressed: _saving ? null : () => _openForm(),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add transaction'),
+                ),
     );
   }
 
@@ -1397,6 +1477,8 @@ class _SettingsTab extends StatelessWidget {
   const _SettingsTab({
     required this.themeMode,
     required this.onThemeModeChanged,
+    required this.geminiConfigured,
+    required this.onManageGemini,
     required this.onManageCategories,
     required this.onManageLoans,
     required this.onManageScheduledPayments,
@@ -1408,6 +1490,8 @@ class _SettingsTab extends StatelessWidget {
 
   final AppThemeMode themeMode;
   final ValueChanged<AppThemeMode> onThemeModeChanged;
+  final bool geminiConfigured;
+  final VoidCallback onManageGemini;
   final VoidCallback onManageCategories;
   final VoidCallback onManageLoans;
   final VoidCallback onManageScheduledPayments;
@@ -1612,6 +1696,46 @@ class _SettingsTab extends StatelessWidget {
                     const Text('Manage subscriptions and future payments'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: onManageScheduledPayments,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: Theme.of(context).colorScheme.surface,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                leading: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(
+                    Icons.auto_awesome_rounded,
+                    color: Theme.of(context).colorScheme.onPrimaryContainer,
+                  ),
+                ),
+                title: const Text(
+                  'Gemini AI',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: Text(
+                  geminiConfigured
+                      ? 'API key validated'
+                      : 'Configure Spend analyser',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onManageGemini,
               ),
             ),
             const SizedBox(height: 14),
