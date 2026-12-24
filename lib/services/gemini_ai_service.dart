@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -21,6 +24,16 @@ class GeminiCredentials {
 
   final String apiKey;
   final String model;
+}
+
+class GeminiCategorySuggestion {
+  const GeminiCategorySuggestion({
+    required this.categoryId,
+    required this.subcategory,
+  });
+
+  final String categoryId;
+  final String subcategory;
 }
 
 abstract interface class GeminiCredentialStore {
@@ -105,11 +118,10 @@ class HttpGeminiApiTransport implements GeminiApiTransport {
         request.body = jsonEncode(body);
       }
       final streamed = await client.send(request).timeout(
-            const Duration(seconds: 30),
+            const Duration(seconds: 60),
           );
-      final response = await http.Response.fromStream(streamed).timeout(
-        const Duration(seconds: 30),
-      );
+      final response = await http.Response.fromStream(streamed)
+          .timeout(const Duration(seconds: 60));
       return GeminiApiResponse(
         statusCode: response.statusCode,
         body: response.body,
@@ -165,11 +177,18 @@ class GeminiAiService {
   static final _exactDatePattern = RegExp(
     r'\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b',
   );
+  static final _addressPattern = RegExp(
+    r"\b\d{1,6}\s+(?:[A-Za-z0-9.'-]+\s+){1,4}"
+    r'(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd)\b',
+    caseSensitive: false,
+  );
+  static final _taxIdPattern =
+      RegExp(r'\b[A-Z]{5}\d{4}[A-Z]\b', caseSensitive: false);
   static final _longNumberPattern = RegExp(
     r'(?<!\d)(?:\+?\d[\s().-]*){8,16}(?!\d)',
   );
   static final _nameAfterPrepositionPattern = RegExp(
-    r'\b(with|from|to|at|paid to|pay to|sent to)\s+'
+    r'\b(paid to|pay to|sent to|with|from|for|about|to|at)\s+'
     r'([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b',
   );
   static final _capitalizedNamePattern = RegExp(
@@ -233,7 +252,7 @@ class GeminiAiService {
       'generativelanguage.googleapis.com',
       '/v1beta/models/$normalizedModel',
     );
-    final response = await _transport.send(
+    final response = await _send(
       method: 'GET',
       uri: uri,
       apiKey: normalizedKey,
@@ -262,6 +281,130 @@ class GeminiAiService {
   }
 
   Future<void> removeCredentials() => _credentials.delete();
+
+  Future<GeminiCategorySuggestion?> suggestTransactionCategory({
+    required FinanceData data,
+    required String title,
+    required TransactionKind kind,
+  }) async {
+    final normalizedTitle = title.trim();
+    if (normalizedTitle.isEmpty ||
+        _investmentOrLoanPattern.hasMatch(normalizedTitle)) {
+      return null;
+    }
+
+    final credentials = await _credentials.read();
+    if (credentials == null || credentials.apiKey.isEmpty) {
+      throw const GeminiAiException(
+        'Add and validate a Gemini API key in Settings first.',
+      );
+    }
+
+    final privateTerms = _goalPrivateTerms(data);
+    final categoriesByAlias = <String, FinanceCategory>{};
+    final subcategoriesByAlias = <String, (String, String)>{};
+    final availableCategories = <Map<String, Object?>>[];
+    var categoryNumber = 0;
+    var subcategoryNumber = 0;
+    for (final category in data.categories.where((item) => item.kind == kind)) {
+      if (_investmentOrLoanPattern.hasMatch(category.name)) continue;
+      final subcategories = <Map<String, Object?>>[];
+      final eligibleSubcategories = category.subcategories.where(
+        (item) => !_investmentOrLoanPattern.hasMatch(item),
+      );
+      for (final subcategory in eligibleSubcategories) {
+        final alias = 'subcategory_${++subcategoryNumber}';
+        subcategoriesByAlias[alias] = (category.id, subcategory);
+        subcategories.add({
+          'id': alias,
+          'name': _redactKnownDetails(subcategory, privateTerms),
+        });
+      }
+      if (subcategories.isEmpty) continue;
+      final alias = 'category_${++categoryNumber}';
+      categoriesByAlias[alias] = category;
+      availableCategories.add({
+        'id': alias,
+        'name': _redactKnownDetails(category.name, privateTerms),
+        'subcategories': subcategories,
+      });
+    }
+    if (availableCategories.isEmpty) return null;
+
+    final uri = Uri.https(
+      'generativelanguage.googleapis.com',
+      '/v1beta/models/${credentials.model}:generateContent',
+    );
+    final prompt = '''
+Suggest the most appropriate existing category and subcategory for this transaction title. Choose only from the supplied options. If no option fits, return null for both IDs. Return only a JSON object in this exact shape: {"categoryId":"category_1","subcategoryId":"subcategory_1"}.
+
+Transaction title: ${_redactKnownDetails(normalizedTitle, privateTerms)}
+Transaction type: ${kind.name}
+Available categories:
+${jsonEncode(availableCategories)}
+
+This is a category-labeling task only. Do not infer or request amounts, identity, investments, loans, or other personal financial details.
+''';
+    final response = await _send(
+      method: 'POST',
+      uri: uri,
+      apiKey: credentials.apiKey,
+      body: {
+        'contents': [
+          {
+            'parts': [
+              {'text': prompt},
+            ],
+          },
+        ],
+        'generationConfig': {
+          'temperature': 0.1,
+          'responseMimeType': 'application/json',
+        },
+      },
+    );
+    if (response.statusCode != 200) {
+      throw _apiError(response.statusCode, validatingKey: false);
+    }
+
+    final payload = _decodeJson(response.body);
+    final candidates = payload['candidates'];
+    if (candidates is! List || candidates.isEmpty) {
+      throw const GeminiAiException(
+        'Gemini returned no category suggestion. Please try again.',
+      );
+    }
+    final candidate = candidates.first;
+    final content =
+        candidate is Map<String, dynamic> ? candidate['content'] : null;
+    final parts = content is Map<String, dynamic> ? content['parts'] : null;
+    final text = parts is List
+        ? parts
+            .whereType<Map<String, dynamic>>()
+            .map((part) => part['text'])
+            .whereType<String>()
+            .join('\n')
+            .trim()
+        : '';
+    if (text.isEmpty) {
+      throw const GeminiAiException(
+        'Gemini returned an unreadable category suggestion.',
+      );
+    }
+
+    final suggestionJson = _decodeJson(text);
+    final category = categoriesByAlias[suggestionJson['categoryId']];
+    final subcategory = subcategoriesByAlias[suggestionJson['subcategoryId']];
+    if (category == null ||
+        subcategory == null ||
+        subcategory.$1 != category.id) {
+      return null;
+    }
+    return GeminiCategorySuggestion(
+      categoryId: category.id,
+      subcategory: subcategory.$2,
+    );
+  }
 
   Future<GeminiSpendAnalysis> analyzeSpending(
     FinanceData data, {
@@ -296,7 +439,7 @@ The JSON contains only monthly expense totals and anonymous category-group total
 Data:
 ${jsonEncode(summary.toApiJson())}
 ''';
-    final response = await _transport.send(
+    final response = await _send(
       method: 'POST',
       uri: uri,
       apiKey: credentials.apiKey,
@@ -351,7 +494,103 @@ ${jsonEncode(summary.toApiJson())}
         'Gemini returned an empty spending analysis. Please try again.',
       );
     }
-    return GeminiSpendAnalysis(text: text, summary: summary);
+    return GeminiSpendAnalysis(
+      text: _restoreCategoryLabels(text, summary.localCategoryLabels),
+      summary: summary,
+    );
+  }
+
+  Future<GeminiGoalPlan> createGoalPlan({
+    required FinanceData data,
+    required FinancialGoal goal,
+  }) async {
+    final credentials = await _credentials.read();
+    if (credentials == null || credentials.apiKey.isEmpty) {
+      throw const GeminiAiException(
+        'Add and validate a Gemini API key in Settings first.',
+      );
+    }
+
+    final privateTerms = _goalPrivateTerms(data);
+    final safeName = _redactKnownDetails(goal.name, privateTerms);
+    final safeOption = _redactKnownDetails(goal.option, privateTerms);
+    final safeDescription = _redactKnownDetails(goal.description, privateTerms);
+    final remaining = goal.remainingAmount;
+    final durationMonths = switch (goal.durationUnit) {
+      GoalDurationUnit.days => math.max(1, (goal.duration / 30.44).ceil()),
+      GoalDurationUnit.months => goal.duration,
+      GoalDurationUnit.years => goal.duration * 12,
+    };
+    final requestData = {
+      'goalName': safeName,
+      'goalType': goal.type.label,
+      'goalOption': safeOption,
+      'description': safeDescription.isEmpty ? null : safeDescription,
+      'targetAmount': goal.targetAmount,
+      'alreadySaved': goal.savedAmount,
+      'remainingAmount': remaining,
+      'targetDuration': {
+        'value': goal.duration,
+        'unit': goal.durationUnit.name,
+      },
+      'estimatedMonthlySavingNeeded': remaining / durationMonths,
+      'currency': 'INR',
+    };
+    final prompt = '''
+Create a practical, encouraging savings plan for the user's Talli goal using only the goal details below. The user is asking for budgeting and savings steps, not investment recommendations. Never recommend investments, loans, financial products, or guaranteed returns. Do not invent the user's income, expenses, or available budget. Show the arithmetic for the estimated monthly saving needed, propose a few milestones across the target duration, and explain that the user should adjust the amount to fit their real budget. If the supplied details are insufficient, say what is missing without asking for personal identifiers. Use short headings and bullets in readable Markdown. Do not repeat personal information.
+
+Goal details:
+${jsonEncode(requestData)}
+''';
+    final response = await _send(
+      method: 'POST',
+      uri: Uri.https(
+        'generativelanguage.googleapis.com',
+        '/v1beta/models/${credentials.model}:generateContent',
+      ),
+      apiKey: credentials.apiKey,
+      body: {
+        'contents': [
+          {
+            'parts': [
+              {'text': prompt},
+            ],
+          },
+        ],
+        'generationConfig': {'temperature': 0.3},
+      },
+    );
+    if (response.statusCode != 200) {
+      throw _apiError(response.statusCode, validatingKey: false);
+    }
+    final payload = _decodeJson(response.body);
+    final candidates = payload['candidates'];
+    if (candidates is! List || candidates.isEmpty) {
+      throw const GeminiAiException(
+        'Gemini returned no goal plan. Please try again.',
+      );
+    }
+    final candidate = candidates.first;
+    if (candidate is! Map<String, dynamic> ||
+        candidate['content'] is! Map<String, dynamic> ||
+        (candidate['content'] as Map<String, dynamic>)['parts'] is! List) {
+      throw const GeminiAiException(
+        'Gemini returned an unreadable goal plan.',
+      );
+    }
+    final content = candidate['content'] as Map<String, dynamic>;
+    final text = (content['parts'] as List)
+        .whereType<Map<String, dynamic>>()
+        .map((part) => part['text'])
+        .whereType<String>()
+        .join('\n')
+        .trim();
+    if (text.isEmpty) {
+      throw const GeminiAiException(
+        'Gemini returned an empty goal plan. Please try again.',
+      );
+    }
+    return GeminiGoalPlan(text: _redactQuestionPii(text));
   }
 
   Future<GeminiChatReply> answerQuestion({
@@ -434,7 +673,7 @@ Return one JSON object with exactly these string keys: "status" and "answer". "s
 Anonymized Talli data:
 ${jsonEncode(context.toApiJson())}
 ''';
-    final response = await _transport.send(
+    final response = await _send(
       method: 'POST',
       uri: Uri.https(
         'generativelanguage.googleapis.com',
@@ -501,6 +740,38 @@ ${jsonEncode(context.toApiJson())}
         context.localSensitiveTerms,
       ),
     );
+  }
+
+  Future<GeminiApiResponse> _send({
+    required String method,
+    required Uri uri,
+    required String apiKey,
+    Map<String, Object?>? body,
+  }) async {
+    try {
+      return await _transport.send(
+        method: method,
+        uri: uri,
+        apiKey: apiKey,
+        body: body,
+      );
+    } on TimeoutException {
+      throw const GeminiAiException(
+        'Gemini took too long to respond. Check your connection and try again.',
+      );
+    } on SocketException {
+      throw const GeminiAiException(
+        'Could not connect to Gemini. Check internet access; restricted Wi-Fi, VPNs, or firewalls may block Google AI services.',
+      );
+    } on HandshakeException {
+      throw const GeminiAiException(
+        'A secure connection to Gemini could not be established. Check your device date and network, then try again.',
+      );
+    } on http.ClientException {
+      throw const GeminiAiException(
+        'Could not connect to Gemini. Check internet access; restricted Wi-Fi, VPNs, or firewalls may block Google AI services.',
+      );
+    }
   }
 
   static AnonymizedFinanceContext anonymizeFinanceData(
@@ -644,6 +915,22 @@ ${jsonEncode(context.toApiJson())}
     );
   }
 
+  static String _restoreCategoryLabels(
+    String text,
+    Map<String, String> localCategoryLabels,
+  ) {
+    var restored = text;
+    final aliases = localCategoryLabels.entries.toList()
+      ..sort((a, b) => b.key.length.compareTo(a.key.length));
+    for (final entry in aliases) {
+      restored = restored.replaceAll(
+        RegExp('\\b${RegExp.escape(entry.key)}\\b', caseSensitive: false),
+        entry.value,
+      );
+    }
+    return restored;
+  }
+
   static String _sanitizeQuestion(
     String value, {
     required Map<String, String> localAliases,
@@ -684,10 +971,35 @@ ${jsonEncode(context.toApiJson())}
     return _redactQuestionPii(safe);
   }
 
+  static List<String> _goalPrivateTerms(FinanceData data) {
+    final terms = <String>{};
+    void remember(String value) {
+      final normalized = value.trim();
+      if (normalized.length >= 3) terms.add(normalized);
+    }
+
+    for (final transaction in data.transactions) {
+      remember(transaction.description);
+      for (final attachment in transaction.attachments) {
+        remember(attachment.name);
+      }
+    }
+    for (final loan in data.loans) {
+      remember(loan.name);
+      remember(loan.description);
+    }
+    for (final payment in data.scheduledPayments) {
+      remember(payment.title);
+    }
+    return terms.toList()..sort((a, b) => b.length.compareTo(a.length));
+  }
+
   static String _redactQuestionPii(String value) => value
       .replaceAll(_emailPattern, '[email]')
       .replaceAll(_urlPattern, '[link]')
       .replaceAll(_exactDatePattern, '[date]')
+      .replaceAll(_addressPattern, '[address]')
+      .replaceAll(_taxIdPattern, '[identifier]')
       .replaceAll(_longNumberPattern, '[number]')
       .replaceAll(_capitalizedNamePattern, '[name]')
       .replaceAllMapped(
@@ -875,6 +1187,12 @@ class GeminiSpendAnalysis {
 
   final String text;
   final AnonymizedSpendSummary summary;
+}
+
+class GeminiGoalPlan {
+  const GeminiGoalPlan({required this.text});
+
+  final String text;
 }
 
 class AnonymizedFinanceContext {

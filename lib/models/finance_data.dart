@@ -6,6 +6,244 @@ enum TransactionKind { expense, income }
 
 enum AppThemeMode { system, light, dark }
 
+enum FinancialGoalType {
+  home,
+  vehicle,
+  education,
+  travel,
+  emergencyFund,
+  custom,
+}
+
+extension FinancialGoalTypeLabel on FinancialGoalType {
+  String get label => switch (this) {
+        FinancialGoalType.home => 'Home',
+        FinancialGoalType.vehicle => 'Vehicle',
+        FinancialGoalType.education => 'Education',
+        FinancialGoalType.travel => 'Travel',
+        FinancialGoalType.emergencyFund => 'Emergency fund',
+        FinancialGoalType.custom => 'Custom',
+      };
+
+  List<String> get options => switch (this) {
+        FinancialGoalType.home => const [
+            'Apartment',
+            'Villa',
+            'Bungalow',
+            'Townhouse',
+            'Land',
+          ],
+        FinancialGoalType.vehicle => const [
+            'Car',
+            'Motorcycle',
+            'Bicycle',
+            'Other vehicle',
+          ],
+        FinancialGoalType.education => const [
+            'College',
+            'Course',
+            'Certification',
+            'Other education',
+          ],
+        FinancialGoalType.travel => const [
+            'Domestic trip',
+            'International trip',
+            'Other travel',
+          ],
+        FinancialGoalType.emergencyFund => const [
+            'Medical',
+            'Job loss',
+            'Family needs',
+            'General emergency',
+          ],
+        FinancialGoalType.custom => const [],
+      };
+}
+
+enum GoalDurationUnit { days, months, years }
+
+extension GoalDurationUnitLabel on GoalDurationUnit {
+  String get label => switch (this) {
+        GoalDurationUnit.days => 'Days',
+        GoalDurationUnit.months => 'Months',
+        GoalDurationUnit.years => 'Years',
+      };
+}
+
+class FinancialGoalContribution {
+  FinancialGoalContribution({
+    required this.id,
+    required double amount,
+    required DateTime date,
+  })  : amount = (amount * 100).roundToDouble() / 100,
+        date = _dateOnly(date) {
+    if (id.isEmpty || !amount.isFinite || this.amount <= 0) {
+      throw const FormatException('Goal contribution details are invalid.');
+    }
+  }
+
+  final String id;
+  final double amount;
+  final DateTime date;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'amount': amount,
+        'date': date.toIso8601String(),
+      };
+
+  factory FinancialGoalContribution.fromJson(Map<String, Object?> json) =>
+      FinancialGoalContribution(
+        id: json['id']! as String,
+        amount: (json['amount']! as num).toDouble(),
+        date: DateTime.parse(json['date']! as String),
+      );
+}
+
+class FinancialGoal {
+  FinancialGoal({
+    required this.id,
+    required String name,
+    required this.type,
+    required String option,
+    required double targetAmount,
+    required this.duration,
+    required this.durationUnit,
+    required DateTime startDate,
+    String description = '',
+    this.aiPlan,
+    List<FinancialGoalContribution> contributions = const [],
+  })  : name = name.trim(),
+        option = option.trim(),
+        targetAmount = (targetAmount * 100).roundToDouble() / 100,
+        startDate = _dateOnly(startDate),
+        description = description.trim(),
+        contributions = List.unmodifiable(contributions) {
+    if (id.isEmpty ||
+        this.name.isEmpty ||
+        !targetAmount.isFinite ||
+        this.targetAmount <= 0 ||
+        duration <= 0 ||
+        this.option.isEmpty) {
+      throw const FormatException('Financial goal details are invalid.');
+    }
+  }
+
+  final String id;
+  final String name;
+  final FinancialGoalType type;
+  final String option;
+  final double targetAmount;
+  final String description;
+  final int duration;
+  final GoalDurationUnit durationUnit;
+  final DateTime startDate;
+  final List<FinancialGoalContribution> contributions;
+  final String? aiPlan;
+
+  double get savedAmount => contributions.fold<double>(
+        0,
+        (total, item) => total + item.amount,
+      );
+
+  double get remainingAmount => math.max(0.0, targetAmount - savedAmount);
+
+  double get progress =>
+      (savedAmount / targetAmount).clamp(0.0, 1.0).toDouble();
+
+  DateTime get targetDate {
+    if (durationUnit == GoalDurationUnit.days) {
+      return startDate.add(Duration(days: duration));
+    }
+    final monthCount =
+        durationUnit == GoalDurationUnit.years ? duration * 12 : duration;
+    final month = DateTime(startDate.year, startDate.month + monthCount);
+    final finalDay = DateTime(month.year, month.month + 1, 0).day;
+    return DateTime(
+      month.year,
+      month.month,
+      startDate.day <= finalDay ? startDate.day : finalDay,
+    );
+  }
+
+  FinancialGoal withPlan(String plan) => FinancialGoal(
+        id: id,
+        name: name,
+        type: type,
+        option: option,
+        targetAmount: targetAmount,
+        description: description,
+        duration: duration,
+        durationUnit: durationUnit,
+        startDate: startDate,
+        contributions: contributions,
+        aiPlan: plan,
+      );
+
+  FinancialGoal withContribution(FinancialGoalContribution contribution) =>
+      FinancialGoal(
+        id: id,
+        name: name,
+        type: type,
+        option: option,
+        targetAmount: targetAmount,
+        description: description,
+        duration: duration,
+        durationUnit: durationUnit,
+        startDate: startDate,
+        contributions: [...contributions, contribution],
+        aiPlan: aiPlan,
+      );
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'name': name,
+        'type': type.name,
+        'option': option,
+        'targetAmount': targetAmount,
+        'description': description,
+        'duration': duration,
+        'durationUnit': durationUnit.name,
+        'startDate': startDate.toIso8601String(),
+        'contributions': contributions.map((item) => item.toJson()).toList(),
+        'aiPlan': aiPlan,
+      };
+
+  factory FinancialGoal.fromJson(Map<String, Object?> json) {
+    final rawContributions = json['contributions'];
+    if (rawContributions != null && rawContributions is! List<Object?>) {
+      throw const FormatException('Goal contributions are invalid.');
+    }
+    return FinancialGoal(
+      id: json['id']! as String,
+      name: json['name']! as String,
+      type: FinancialGoalType.values.firstWhere(
+        (item) => item.name == json['type'],
+        orElse: () =>
+            throw const FormatException('Financial goal type is invalid.'),
+      ),
+      option: json['option']! as String,
+      targetAmount: (json['targetAmount']! as num).toDouble(),
+      description: json['description'] as String? ?? '',
+      duration: json['duration']! as int,
+      durationUnit: GoalDurationUnit.values.firstWhere(
+        (item) => item.name == json['durationUnit'],
+        orElse: () =>
+            throw const FormatException('Goal duration unit is invalid.'),
+      ),
+      startDate: DateTime.parse(json['startDate']! as String),
+      contributions: (rawContributions as List<Object?>? ?? const [])
+          .map(
+            (item) => FinancialGoalContribution.fromJson(
+              item! as Map<String, Object?>,
+            ),
+          )
+          .toList(),
+      aiPlan: json['aiPlan'] as String?,
+    );
+  }
+}
+
 extension TransactionKindLabel on TransactionKind {
   String get label => this == TransactionKind.expense ? 'Expense' : 'Income';
 
@@ -648,16 +886,19 @@ class FinanceData {
     required List<FinanceCategory> categories,
     List<FinanceLoan> loans = const [],
     List<FinanceScheduledPayment> scheduledPayments = const [],
+    List<FinancialGoal> financialGoals = const [],
     this.themeMode = AppThemeMode.system,
   })  : transactions = List.unmodifiable(transactions),
         categories = List.unmodifiable(categories),
         loans = List.unmodifiable(loans),
-        scheduledPayments = List.unmodifiable(scheduledPayments);
+        scheduledPayments = List.unmodifiable(scheduledPayments),
+        financialGoals = List.unmodifiable(financialGoals);
 
   final List<FinanceTransaction> transactions;
   final List<FinanceCategory> categories;
   final List<FinanceLoan> loans;
   final List<FinanceScheduledPayment> scheduledPayments;
+  final List<FinancialGoal> financialGoals;
   final AppThemeMode themeMode;
 
   static FinanceData initial() =>
@@ -781,6 +1022,7 @@ class FinanceData {
     List<FinanceCategory>? categories,
     List<FinanceLoan>? loans,
     List<FinanceScheduledPayment>? scheduledPayments,
+    List<FinancialGoal>? financialGoals,
     AppThemeMode? themeMode,
   }) =>
       FinanceData(
@@ -788,6 +1030,7 @@ class FinanceData {
         categories: categories ?? this.categories,
         loans: loans ?? this.loans,
         scheduledPayments: scheduledPayments ?? this.scheduledPayments,
+        financialGoals: financialGoals ?? this.financialGoals,
         themeMode: themeMode ?? this.themeMode,
       );
 
@@ -798,15 +1041,20 @@ class FinanceData {
         'loans': loans.map((loan) => loan.toJson()).toList(),
         'scheduledPayments':
             scheduledPayments.map((payment) => payment.toJson()).toList(),
+        'financialGoals': financialGoals.map((goal) => goal.toJson()).toList(),
         'themeMode': themeMode.name,
       };
 
   factory FinanceData.fromJson(Map<String, Object?> json) {
     final rawLoans = json['loans'];
     final rawScheduledPayments = json['scheduledPayments'];
+    final rawFinancialGoals = json['financialGoals'];
     if (rawScheduledPayments != null &&
         rawScheduledPayments is! List<Object?>) {
       throw const FormatException('Scheduled payments are invalid.');
+    }
+    if (rawFinancialGoals != null && rawFinancialGoals is! List<Object?>) {
+      throw const FormatException('Financial goals are invalid.');
     }
     return FinanceData(
       transactions: (json['transactions']! as List<Object?>)
@@ -826,6 +1074,11 @@ class FinanceData {
           .map(
             (item) =>
                 FinanceScheduledPayment.fromJson(item! as Map<String, Object?>),
+          )
+          .toList(),
+      financialGoals: (rawFinancialGoals as List<Object?>? ?? const [])
+          .map(
+            (item) => FinancialGoal.fromJson(item! as Map<String, Object?>),
           )
           .toList(),
       themeMode: AppThemeMode.values.firstWhere(

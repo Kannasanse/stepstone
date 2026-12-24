@@ -32,6 +32,23 @@ void main() {
         ),
       ],
     );
+    final goal = FinancialGoal(
+      id: 'goal-1',
+      name: 'New home',
+      type: FinancialGoalType.home,
+      option: 'Bungalow',
+      targetAmount: 5000000,
+      duration: 4,
+      durationUnit: GoalDurationUnit.years,
+      startDate: DateTime(2026, 1, 1),
+      contributions: [
+        FinancialGoalContribution(
+          id: 'goal-contribution-1',
+          amount: 15000,
+          date: DateTime(2026, 2, 1),
+        ),
+      ],
+    );
     final original = FinanceData(
       transactions: [
         FinanceTransaction.create(
@@ -70,6 +87,7 @@ void main() {
       categories: FinanceData.defaultCategories(),
       loans: [loan],
       scheduledPayments: [payment],
+      financialGoals: [goal],
       themeMode: AppThemeMode.dark,
     );
 
@@ -92,6 +110,7 @@ void main() {
     expect(result.data.loans.single.description, 'Family car');
     expect(result.data.loans.single.preclosures.single.amount, 2500);
     expect(result.data.scheduledPayments.single.toJson(), payment.toJson());
+    expect(result.data.financialGoals.single.toJson(), goal.toJson());
     expect(importedScheduledDraft.scheduledPaymentId, payment.id);
     expect(
       importedScheduledDraft.scheduledPaymentOccurrence,
@@ -101,6 +120,7 @@ void main() {
     expect(result.addedTransactions, 2);
     expect(result.addedLoans, 1);
     expect(result.addedScheduledPayments, 1);
+    expect(result.addedFinancialGoals, 1);
   });
 
   test('merges by stable ID and preserves local-only transactions', () {

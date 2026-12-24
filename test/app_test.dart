@@ -653,6 +653,30 @@ void main() {
     expect(find.textContaining('Groceries'), findsOneWidget);
   });
 
+  testWidgets('new transaction shows amount and title before categories', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Add transaction'));
+    await tester.pumpAndSettle();
+
+    final amountY = tester
+        .getTopLeft(
+          find.byKey(const ValueKey('transaction-amount')),
+        )
+        .dy;
+    final titleY = tester
+        .getTopLeft(
+          find.byKey(const ValueKey('transaction-title')),
+        )
+        .dy;
+    final categoryY = tester.getTopLeft(find.text('Category')).dy;
+    expect(amountY, lessThan(titleY));
+    expect(titleY, lessThan(categoryY));
+  });
+
   testWidgets(
     'new transaction date and time default to the current device time',
     (tester) async {

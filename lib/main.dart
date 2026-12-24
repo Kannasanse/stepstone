@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'models/finance_data.dart';
 import 'models/dashboard_range.dart';
 import 'screens/gemini_settings_screen.dart';
+import 'screens/financial_goals_screen.dart';
 import 'services/account_backup_service.dart';
 import 'screens/spend_analyser_screen.dart';
 import 'screens/category_manager_screen.dart';
@@ -16,6 +17,7 @@ import 'screens/loan_manager_screen.dart';
 import 'screens/scheduled_payments_screen.dart';
 import 'screens/transaction_form_screen.dart';
 import 'services/attachment_storage.dart';
+import 'services/app_lock_service.dart';
 import 'services/finance_csv_backup_service.dart';
 import 'services/finance_csv_importer.dart';
 import 'services/gemini_ai_service.dart';
@@ -24,6 +26,7 @@ import 'services/local_finance_store.dart';
 import 'services/loan_service.dart';
 import 'services/scheduled_payment_service.dart';
 import 'widgets/category_icon_pack.dart';
+import 'widgets/app_lock_gate.dart';
 import 'widgets/dashboard_range_picker.dart';
 import 'widgets/image_attachment_preview.dart';
 import 'widgets/loading_skeleton.dart';
@@ -31,6 +34,7 @@ import 'widgets/transaction_breakdown_chart.dart';
 
 const _dashboardWidgetOrderPreferenceKey = 'dashboard_widget_order_v1';
 const _geminiConfiguredPreferenceKey = 'gemini_ai_configured_v1';
+const _appLockPreferenceKey = 'app_lock_enabled_v1';
 const _defaultDashboardWidgetOrder = [
   'overview',
   'upcoming',
@@ -68,21 +72,25 @@ class FinanceTrackerApp extends StatefulWidget {
 class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
   late final GeminiAiService _geminiAiService =
       widget.geminiAiService ?? GeminiAiService();
+  late final AppLockService _appLockService = AppLockService();
   late final Future<
       ({
         FinanceData data,
         LocalFinanceStore store,
         List<String> dashboardWidgetOrder,
-        bool geminiConfigured
+        bool geminiConfigured,
+        bool appLockEnabled,
       })> _startup = _load();
   AppThemeMode? _themeModeOverride;
+  bool? _appLockEnabledOverride;
 
   Future<
       ({
         FinanceData data,
         LocalFinanceStore store,
         List<String> dashboardWidgetOrder,
-        bool geminiConfigured
+        bool geminiConfigured,
+        bool appLockEnabled,
       })> _load() async {
     final preferences = await SharedPreferences.getInstance();
     final store = LocalFinanceStore(preferences);
@@ -100,7 +108,20 @@ class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
       ),
       geminiConfigured:
           preferences.getBool(_geminiConfiguredPreferenceKey) ?? false,
+      appLockEnabled: preferences.getBool(_appLockPreferenceKey) ?? false,
     );
+  }
+
+  Future<void> _updateAppLock(bool enabled) async {
+    if (enabled && !await _appLockService.isDeviceSupported()) {
+      throw StateError(
+        'Set up a device screen lock or biometric in Android Settings first.',
+      );
+    }
+    final preferences = await SharedPreferences.getInstance();
+    final saved = await preferences.setBool(_appLockPreferenceKey, enabled);
+    if (!saved) throw StateError('The app lock setting could not be saved.');
+    if (mounted) setState(() => _appLockEnabledOverride = enabled);
   }
 
   @override
@@ -109,13 +130,16 @@ class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
             FinanceData data,
             LocalFinanceStore store,
             List<String> dashboardWidgetOrder,
-            bool geminiConfigured
+            bool geminiConfigured,
+            bool appLockEnabled,
           })>(
         future: _startup,
         builder: (context, snapshot) {
           final themeMode = _themeModeOverride ??
               snapshot.data?.data.themeMode ??
               AppThemeMode.system;
+          final appLockEnabled =
+              _appLockEnabledOverride ?? snapshot.data?.appLockEnabled ?? false;
           return MaterialApp(
             title: 'Talli',
             debugShowCheckedModeBanner: false,
@@ -126,17 +150,23 @@ class _FinanceTrackerAppState extends State<FinanceTrackerApp> {
                 ? _StartupError(message: snapshot.error.toString())
                 : !snapshot.hasData
                     ? const FinanceLoadingSkeleton()
-                    : FinanceHomeScreen(
-                        initialData: snapshot.data!.data,
-                        store: snapshot.data!.store,
-                        initialDashboardWidgetOrder:
-                            snapshot.data!.dashboardWidgetOrder,
-                        initialGeminiConfigured:
-                            snapshot.data!.geminiConfigured,
-                        geminiAiService: _geminiAiService,
-                        onThemeModeChanged: (mode) {
-                          setState(() => _themeModeOverride = mode);
-                        },
+                    : AppLockGate(
+                        enabled: appLockEnabled,
+                        service: _appLockService,
+                        child: FinanceHomeScreen(
+                          initialData: snapshot.data!.data,
+                          store: snapshot.data!.store,
+                          initialDashboardWidgetOrder:
+                              snapshot.data!.dashboardWidgetOrder,
+                          initialGeminiConfigured:
+                              snapshot.data!.geminiConfigured,
+                          geminiAiService: _geminiAiService,
+                          appLockEnabled: appLockEnabled,
+                          onAppLockChanged: _updateAppLock,
+                          onThemeModeChanged: (mode) {
+                            setState(() => _themeModeOverride = mode);
+                          },
+                        ),
                       ),
           );
         },
@@ -222,6 +252,8 @@ class FinanceHomeScreen extends StatefulWidget {
     required this.initialDashboardWidgetOrder,
     required this.initialGeminiConfigured,
     required this.geminiAiService,
+    required this.appLockEnabled,
+    required this.onAppLockChanged,
     required this.onThemeModeChanged,
     super.key,
   });
@@ -231,6 +263,8 @@ class FinanceHomeScreen extends StatefulWidget {
   final List<String> initialDashboardWidgetOrder;
   final bool initialGeminiConfigured;
   final GeminiAiService geminiAiService;
+  final bool appLockEnabled;
+  final Future<void> Function(bool) onAppLockChanged;
   final ValueChanged<AppThemeMode> onThemeModeChanged;
 
   @override
@@ -297,6 +331,8 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
       MaterialPageRoute(
         builder: (_) => TransactionFormScreen(
           categories: _data.categories,
+          geminiAiService: widget.geminiAiService,
+          geminiSuggestionsEnabled: _geminiConfigured,
           existing: transaction,
           confirmDraft: confirmScheduledPayment,
         ),
@@ -369,6 +405,22 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
       ),
     );
   }
+
+  Future<void> _openFinancialGoals() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => FinancialGoalsScreen(
+          goals: _data.financialGoals,
+          data: _data,
+          service: widget.geminiAiService,
+          onChanged: _saveFinancialGoals,
+        ),
+      ),
+    );
+  }
+
+  Future<bool> _saveFinancialGoals(List<FinancialGoal> goals) =>
+      _saveData(_data.copyWith(financialGoals: goals));
 
   Future<void> _openGeminiSettings() async {
     final configured = await Navigator.of(context).push<bool>(
@@ -647,11 +699,13 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
       final additions = result.addedTransactions +
           result.addedCategories +
           result.addedLoans +
-          result.addedScheduledPayments;
+          result.addedScheduledPayments +
+          result.addedFinancialGoals;
       final updates = result.updatedTransactions +
           result.updatedCategories +
           result.updatedLoans +
-          result.updatedScheduledPayments;
+          result.updatedScheduledPayments +
+          result.updatedFinancialGoals;
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -829,11 +883,14 @@ class _FinanceHomeScreenState extends State<FinanceHomeScreen> {
           _SettingsTab(
             themeMode: _data.themeMode,
             onThemeModeChanged: _changeThemeMode,
+            appLockEnabled: widget.appLockEnabled,
+            onAppLockChanged: widget.onAppLockChanged,
             geminiConfigured: _geminiConfigured,
             onManageGemini: _openGeminiSettings,
             onManageCategories: _openCategories,
             onManageLoans: _openLoans,
             onManageScheduledPayments: _openScheduledPayments,
+            onManageFinancialGoals: _openFinancialGoals,
             onImportCsv: _importCsv,
             onBackupAccount: _backupAccount,
             onBackupCsvAccount: _backupCsvAccount,
@@ -1477,11 +1534,14 @@ class _SettingsTab extends StatelessWidget {
   const _SettingsTab({
     required this.themeMode,
     required this.onThemeModeChanged,
+    required this.appLockEnabled,
+    required this.onAppLockChanged,
     required this.geminiConfigured,
     required this.onManageGemini,
     required this.onManageCategories,
     required this.onManageLoans,
     required this.onManageScheduledPayments,
+    required this.onManageFinancialGoals,
     required this.onImportCsv,
     required this.onBackupAccount,
     required this.onBackupCsvAccount,
@@ -1490,11 +1550,14 @@ class _SettingsTab extends StatelessWidget {
 
   final AppThemeMode themeMode;
   final ValueChanged<AppThemeMode> onThemeModeChanged;
+  final bool appLockEnabled;
+  final Future<void> Function(bool) onAppLockChanged;
   final bool geminiConfigured;
   final VoidCallback onManageGemini;
   final VoidCallback onManageCategories;
   final VoidCallback onManageLoans;
   final VoidCallback onManageScheduledPayments;
+  final VoidCallback onManageFinancialGoals;
   final VoidCallback onImportCsv;
   final VoidCallback onBackupAccount;
   final VoidCallback onBackupCsvAccount;
@@ -1829,6 +1892,82 @@ class _SettingsTab extends StatelessWidget {
                 subtitle: const Text('Create categories and subcategories'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: onManageCategories,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: Theme.of(context).colorScheme.surface,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                leading: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(
+                    Icons.flag_outlined,
+                    color: Theme.of(context).colorScheme.onPrimaryContainer,
+                  ),
+                ),
+                title: const Text(
+                  'Financial goals',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: const Text('Plan savings and track your progress'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onManageFinancialGoals,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Card(
+              color: Theme.of(context).colorScheme.surface,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              child: SwitchListTile.adaptive(
+                value: appLockEnabled,
+                onChanged: (enabled) async {
+                  try {
+                    await onAppLockChanged(enabled);
+                  } catch (error) {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Could not ${enabled ? 'enable' : 'disable'} '
+                            'app lock: $error',
+                          ),
+                        ),
+                      );
+                  }
+                },
+                secondary: const Icon(Icons.lock_outline_rounded),
+                title: const Text(
+                  'App lock',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: const Text(
+                  'Require your device fingerprint, face, PIN, pattern, '
+                  'or password',
+                ),
               ),
             ),
           ],

@@ -7,18 +7,23 @@ import 'package:image_picker/image_picker.dart';
 
 import '../models/finance_data.dart';
 import '../services/attachment_storage.dart';
+import '../services/gemini_ai_service.dart';
 import '../widgets/category_icon_pack.dart';
 import '../widgets/image_attachment_preview.dart';
 
 class TransactionFormScreen extends StatefulWidget {
   const TransactionFormScreen({
     required this.categories,
+    this.geminiAiService,
+    this.geminiSuggestionsEnabled = false,
     this.existing,
     this.confirmDraft = false,
     super.key,
   });
 
   final List<FinanceCategory> categories;
+  final GeminiAiService? geminiAiService;
+  final bool geminiSuggestionsEnabled;
   final FinanceTransaction? existing;
   final bool confirmDraft;
 
@@ -31,6 +36,7 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
   final _amountController = TextEditingController();
   final _descriptionController = TextEditingController();
   final _attachmentStorage = AttachmentStorage();
+  Timer? _suggestionDebounce;
 
   late TransactionKind _kind;
   late String? _categoryId;
@@ -40,6 +46,9 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
   final List<AttachmentRef> _newAttachments = [];
   bool _busy = false;
   bool _saved = false;
+  bool _suggestingCategory = false;
+  String? _suggestionMessage;
+  int _suggestionRequestId = 0;
 
   List<FinanceCategory> get _availableCategories =>
       widget.categories.where((item) => item.kind == _kind).toList();
@@ -81,13 +90,104 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
     }
     _amountController.dispose();
     _descriptionController.dispose();
+    _suggestionDebounce?.cancel();
     super.dispose();
+  }
+
+  void _onTitleChanged(String title) {
+    _suggestionDebounce?.cancel();
+    final requestId = ++_suggestionRequestId;
+    if (widget.existing != null ||
+        widget.confirmDraft ||
+        !widget.geminiSuggestionsEnabled ||
+        widget.geminiAiService == null ||
+        title.trim().isEmpty) {
+      if (_suggestingCategory || _suggestionMessage != null) {
+        setState(() {
+          _suggestingCategory = false;
+          _suggestionMessage = null;
+        });
+      }
+      return;
+    }
+
+    if (_suggestingCategory || _suggestionMessage != null) {
+      setState(() {
+        _suggestingCategory = false;
+        _suggestionMessage = null;
+      });
+    }
+    _suggestionDebounce = Timer(const Duration(milliseconds: 650), () {
+      unawaited(_suggestCategory(title.trim(), requestId));
+    });
+  }
+
+  Future<void> _suggestCategory(String title, int requestId) async {
+    final service = widget.geminiAiService;
+    if (service == null) return;
+    setState(() {
+      _suggestingCategory = true;
+      _suggestionMessage = null;
+    });
+    try {
+      final suggestion = await service.suggestTransactionCategory(
+        data: FinanceData(
+          transactions: const [],
+          categories: widget.categories,
+        ),
+        title: title,
+        kind: _kind,
+      );
+      if (!mounted ||
+          requestId != _suggestionRequestId ||
+          title != _descriptionController.text.trim()) {
+        return;
+      }
+      FinanceCategory? category;
+      if (suggestion != null) {
+        for (final item in widget.categories) {
+          if (item.kind == _kind && item.id == suggestion.categoryId) {
+            category = item;
+            break;
+          }
+        }
+      }
+      final subcategory = suggestion?.subcategory;
+      setState(() {
+        _suggestingCategory = false;
+        if (category != null &&
+            subcategory != null &&
+            category.subcategories.contains(subcategory)) {
+          _categoryId = category.id;
+          _subcategory = subcategory;
+          _suggestionMessage = 'Suggested from the transaction title.';
+        } else {
+          _suggestionMessage = 'No matching category suggestion.';
+        }
+      });
+    } catch (error) {
+      if (!mounted ||
+          requestId != _suggestionRequestId ||
+          title != _descriptionController.text.trim()) {
+        return;
+      }
+      setState(() {
+        _suggestingCategory = false;
+        _suggestionMessage = error is GeminiAiException
+            ? error.message
+            : 'Could not get a category suggestion. Choose one manually.';
+      });
+    }
   }
 
   void _changeKind(TransactionKind? kind) {
     if (kind == null) return;
+    _suggestionDebounce?.cancel();
+    _suggestionRequestId++;
     setState(() {
       _kind = kind;
+      _suggestingCategory = false;
+      _suggestionMessage = null;
       final categories = _availableCategories;
       _categoryId = categories.isEmpty ? null : categories.first.id;
       final subcategories =
@@ -98,11 +198,22 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
 
   void _changeCategory(String? id) {
     if (id == null) return;
+    _cancelCategorySuggestion();
     setState(() {
       _categoryId = id;
       final subcategories =
           _selectedCategory?.subcategories ?? const <String>[];
       _subcategory = subcategories.isEmpty ? null : subcategories.first;
+    });
+  }
+
+  void _cancelCategorySuggestion() {
+    _suggestionDebounce?.cancel();
+    _suggestionRequestId++;
+    if (!_suggestingCategory && _suggestionMessage == null) return;
+    setState(() {
+      _suggestingCategory = false;
+      _suggestionMessage = null;
     });
   }
 
@@ -274,6 +385,7 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
             ),
             const SizedBox(height: 22),
             TextFormField(
+              key: const ValueKey('transaction-amount'),
               controller: _amountController,
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
@@ -292,60 +404,11 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
               },
             ),
             const SizedBox(height: 14),
-            DropdownButtonFormField<String>(
-              initialValue: _categoryId,
-              decoration: const InputDecoration(labelText: 'Category'),
-              items: categories
-                  .map(
-                    (category) => DropdownMenuItem(
-                      value: category.id,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          CategoryIconView(iconKey: category.iconKey, size: 20),
-                          const SizedBox(width: 8),
-                          Text(category.name),
-                        ],
-                      ),
-                    ),
-                  )
-                  .toList(),
-              onChanged: _changeCategory,
-              validator: (value) => value == null ? 'Choose a category' : null,
-            ),
-            const SizedBox(height: 14),
-            DropdownButtonFormField<String>(
-              initialValue: _subcategory,
-              decoration: const InputDecoration(labelText: 'Subcategory'),
-              items: subcategories
-                  .map(
-                    (name) => DropdownMenuItem(
-                      value: name,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          CategoryIconView(
-                            iconKey: _selectedCategory!.iconKeyForSubcategory(
-                              name,
-                            ),
-                            size: 20,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(name),
-                        ],
-                      ),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (value) => setState(() => _subcategory = value),
-              validator: (value) =>
-                  value == null ? 'Choose a subcategory' : null,
-            ),
-            const SizedBox(height: 14),
             TextFormField(
               key: const ValueKey('transaction-title'),
               controller: _descriptionController,
               textCapitalization: TextCapitalization.sentences,
+              onChanged: _onTitleChanged,
               decoration: const InputDecoration(
                 labelText: 'Title',
                 hintText: 'What was this transaction for?',
@@ -353,7 +416,97 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
               validator: (value) =>
                   value?.trim().isEmpty ?? true ? 'Enter a title' : null,
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 14),
+            _CategorySuggestionGlow(
+              isLoading: _suggestingCategory,
+              child: Column(
+                children: [
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('category-$_categoryId'),
+                    initialValue: _categoryId,
+                    decoration: const InputDecoration(labelText: 'Category'),
+                    items: categories
+                        .map(
+                          (category) => DropdownMenuItem(
+                            value: category.id,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                CategoryIconView(
+                                  iconKey: category.iconKey,
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 8),
+                                Text(category.name),
+                              ],
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: _changeCategory,
+                    validator: (value) =>
+                        value == null ? 'Choose a category' : null,
+                  ),
+                  const SizedBox(height: 14),
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('subcategory-$_subcategory'),
+                    initialValue: _subcategory,
+                    decoration: const InputDecoration(labelText: 'Subcategory'),
+                    items: subcategories
+                        .map(
+                          (name) => DropdownMenuItem(
+                            value: name,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                CategoryIconView(
+                                  iconKey:
+                                      _selectedCategory!.iconKeyForSubcategory(
+                                    name,
+                                  ),
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 8),
+                                Text(name),
+                              ],
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) {
+                      _cancelCategorySuggestion();
+                      setState(() => _subcategory = value);
+                    },
+                    validator: (value) =>
+                        value == null ? 'Choose a subcategory' : null,
+                  ),
+                ],
+              ),
+            ),
+            if (_suggestionMessage != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  _suggestionMessage!,
+                  style: TextStyle(
+                    color: _suggestionMessage ==
+                            'Suggested from the transaction title.'
+                        ? Theme.of(context).colorScheme.primary
+                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            if (_suggestingCategory)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text(
+                  'Finding a category suggestion…',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+            const SizedBox(height: 14),
+            const SizedBox(height: 6),
             const Text(
               'Date & time · defaults to now',
               style: TextStyle(fontWeight: FontWeight.w700),
@@ -459,6 +612,92 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
       ),
     );
   }
+}
+
+class _CategorySuggestionGlow extends StatefulWidget {
+  const _CategorySuggestionGlow({
+    required this.isLoading,
+    required this.child,
+  });
+
+  final bool isLoading;
+  final Widget child;
+
+  @override
+  State<_CategorySuggestionGlow> createState() =>
+      _CategorySuggestionGlowState();
+}
+
+class _CategorySuggestionGlowState extends State<_CategorySuggestionGlow>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    duration: const Duration(milliseconds: 1100),
+    vsync: this,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isLoading) _controller.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CategorySuggestionGlow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isLoading == oldWidget.isLoading) return;
+    if (widget.isLoading) {
+      _controller.repeat();
+    } else {
+      _controller.stop();
+      _controller.reset();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          final scheme = Theme.of(context).colorScheme;
+          final progress = _controller.value;
+          return Container(
+            padding: EdgeInsets.all(widget.isLoading ? 2 : 0),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              border: widget.isLoading
+                  ? null
+                  : Border.all(color: scheme.outlineVariant),
+              gradient: widget.isLoading
+                  ? LinearGradient(
+                      begin: Alignment(-2 + progress * 4, 0),
+                      end: Alignment(-1 + progress * 4, 0),
+                      colors: [
+                        scheme.tertiary,
+                        scheme.primary,
+                        scheme.tertiary,
+                      ],
+                    )
+                  : null,
+            ),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: scheme.surface,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: child,
+              ),
+            ),
+          );
+        },
+        child: widget.child,
+      );
 }
 
 bool _isImageName(String name) {

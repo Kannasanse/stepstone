@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:finance_tracker/models/finance_data.dart';
 import 'package:finance_tracker/screens/gemini_chat_screen.dart';
@@ -46,6 +47,142 @@ void main() {
 
     expect(credentials.value, isNull);
     expect(credentials.writeCount, 0);
+  });
+
+  test('suggests a local category while masking PII and investment labels',
+      () async {
+    final credentials = _MemoryCredentialStore()
+      ..value = const GeminiCredentials(
+        apiKey: 'secret-key',
+        model: defaultGeminiModel,
+      );
+    final transport = _FakeGeminiTransport();
+    final service = GeminiAiService(
+      credentials: credentials,
+      transport: transport,
+    );
+    final food = FinanceCategory(
+      id: 'private-food-id',
+      name: 'Food & dining',
+      kind: TransactionKind.expense,
+      subcategories: const ['Groceries'],
+    );
+    final investments = FinanceCategory(
+      id: 'private-investment-id',
+      name: 'Investments',
+      kind: TransactionKind.expense,
+      subcategories: const ['Stocks'],
+    );
+
+    final suggestion = await service.suggestTransactionCategory(
+      data: FinanceData(
+        transactions: const [],
+        categories: [food, investments],
+      ),
+      title: 'Groceries for Alice Smith at alice@example.com',
+      kind: TransactionKind.expense,
+    );
+
+    final requestText = (((transport.lastBody!['contents'] as List).single
+            as Map<String, Object?>)['parts'] as List)
+        .single as Map<String, Object?>;
+    final prompt = requestText['text'] as String;
+    expect(suggestion?.categoryId, 'private-food-id');
+    expect(suggestion?.subcategory, 'Groceries');
+    expect(prompt, isNot(contains('Alice Smith')));
+    expect(prompt, isNot(contains('alice@example.com')));
+    expect(prompt, isNot(contains('Investments')));
+    expect(prompt, isNot(contains('Stocks')));
+    expect(prompt, isNot(contains('private-food-id')));
+  });
+
+  test('turns a connection failure into a useful Gemini error', () async {
+    final credentials = _MemoryCredentialStore()
+      ..value = const GeminiCredentials(
+        apiKey: 'secret-key',
+        model: defaultGeminiModel,
+      );
+    final transport =
+        _FakeGeminiTransport(error: const SocketException('offline'));
+    final service = GeminiAiService(
+      credentials: credentials,
+      transport: transport,
+    );
+
+    await expectLater(
+      service.analyzeSpending(
+        FinanceData(
+          transactions: [
+            _transaction(
+              id: 'tx-1',
+              description: 'Groceries',
+              amount: 50,
+              occurredAt: DateTime(2026, 1, 10),
+            ),
+          ],
+          categories: FinanceData.defaultCategories(),
+        ),
+        now: DateTime(2026, 1, 31),
+      ),
+      throwsA(
+        isA<GeminiAiException>().having(
+          (error) => error.message,
+          'message',
+          contains('restricted Wi-Fi'),
+        ),
+      ),
+    );
+  });
+
+  test('creates a savings plan with goal details and redacts identifiers',
+      () async {
+    final credentials = _MemoryCredentialStore()
+      ..value = const GeminiCredentials(
+        apiKey: 'secret-key',
+        model: defaultGeminiModel,
+      );
+    final transport = _FakeGeminiTransport(
+      goalPlanAnswer: '## Monthly plan\nSet aside ₹10,000 each month.',
+    );
+    final service = GeminiAiService(
+      credentials: credentials,
+      transport: transport,
+    );
+    final goal = FinancialGoal(
+      id: 'goal-1',
+      name: 'A villa for Alice',
+      type: FinancialGoalType.home,
+      option: 'Villa',
+      targetAmount: 120000,
+      description:
+          'Save toward this goal for Alice. Contact alice@example.com at 9876543210 and address 123 Main Street.',
+      duration: 12,
+      durationUnit: GoalDurationUnit.months,
+      startDate: DateTime(2026, 1, 1),
+    );
+
+    final plan = await service.createGoalPlan(
+      data: FinanceData.initial(),
+      goal: goal,
+    );
+
+    final contents = transport.lastBody!['contents'] as List;
+    final parts = (contents.single as Map<String, Object?>)['parts'] as List;
+    final requestText =
+        (parts.single as Map<String, Object?>)['text'] as String;
+    final goalData = jsonDecode(requestText.split('Goal details:\n').last)
+        as Map<String, Object?>;
+    final outgoing = jsonEncode(goalData);
+    expect(plan.text, contains('Monthly plan'));
+    expect(goalData['goalType'], 'Home');
+    expect(goalData['goalOption'], 'Villa');
+    expect(goalData['targetAmount'], 120000);
+    expect((goalData['targetDuration'] as Map)['unit'], 'months');
+    expect(goalData['estimatedMonthlySavingNeeded'], 10000);
+    expect(outgoing, isNot(contains('Alice')));
+    expect(outgoing, isNot(contains('alice@example.com')));
+    expect(outgoing, isNot(contains('9876543210')));
+    expect(outgoing, isNot(contains('123 Main Street')));
   });
 
   test('excludes a custom category even if it reuses a built-in ID', () {
@@ -267,7 +404,9 @@ void main() {
         apiKey: 'secret-key',
         model: defaultGeminiModel,
       );
-    final transport = _FakeGeminiTransport();
+    final transport = _FakeGeminiTransport(
+      analysisAnswer: 'Spending in group_1 changed.',
+    );
     final service = GeminiAiService(
       credentials: credentials,
       transport: transport,
@@ -325,6 +464,7 @@ void main() {
 
     expect(result.summary.includedTransactions, 1);
     expect(result.summary.localCategoryLabels['group_1'], 'Food & dining');
+    expect(result.text, contains('Food & dining'));
     final contents = transport.lastBody!['contents'] as List;
     final firstContent = contents.single as Map<String, Object?>;
     final parts = firstContent['parts'] as List;
@@ -404,11 +544,19 @@ class _FakeGeminiTransport implements GeminiApiTransport {
     this.statusCode = 200,
     this.chatStatus = 'answered',
     this.chatAnswer = 'Your spending is steady.',
+    this.analysisAnswer = 'Spending in group_1 changed.',
+    this.goalPlanAnswer = 'Set aside a steady amount each month.',
+    this.error,
   });
 
   final int statusCode;
   final String chatStatus;
   final String chatAnswer;
+  final String analysisAnswer;
+  final String goalPlanAnswer;
+  final String categorySuggestionAnswer =
+      '{"categoryId":"category_1","subcategoryId":"subcategory_1"}';
+  final Object? error;
   int requestCount = 0;
   Uri? lastUri;
   String? lastApiKey;
@@ -422,6 +570,7 @@ class _FakeGeminiTransport implements GeminiApiTransport {
     Map<String, Object?>? body,
   }) async {
     requestCount++;
+    if (error != null) throw error!;
     lastUri = uri;
     lastApiKey = apiKey;
     lastBody = body;
@@ -451,7 +600,19 @@ class _FakeGeminiTransport implements GeminiApiTransport {
                   {
                     'content': {
                       'parts': [
-                        {'text': 'Your spending is steady.'},
+                        {
+                          'text': body?['contents'] is List &&
+                                  jsonEncode(body).contains(
+                                    'Suggest the most appropriate existing category',
+                                  )
+                              ? categorySuggestionAnswer
+                              : body?['contents'] is List &&
+                                      jsonEncode(body).contains(
+                                        'Create a practical, encouraging savings plan',
+                                      )
+                                  ? goalPlanAnswer
+                                  : analysisAnswer,
+                        },
                       ],
                     },
                   },

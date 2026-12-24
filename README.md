@@ -37,6 +37,7 @@ there. Analysis requires an internet connection and is sent only after you tap
 Analyze. The request contains monthly expense totals and anonymous groups for
 built-in everyday categories, excluding income, loans, investments, custom
 categories, descriptions, names, transaction IDs, exact dates, and attachments.
+Anonymous category labels are restored on-device for the displayed insights.
 Google's API terms and any associated usage charges apply.
 
 The Spend analyser's **Ask more** chat can answer only from anonymized Talli
@@ -44,6 +45,11 @@ expense and income totals, loan summaries, and upcoming scheduled-payment
 summaries. It excludes investments, custom categories, names, descriptions,
 record IDs, exact dates, and attachments; questions outside that app data are
 declined. Avoid including personal details in chat questions.
+
+Financial goals can track a target, goal-specific options, a time horizon, and
+manual savings contributions. Gemini can draft a savings plan from the goal
+details; common identifiers are masked, and transaction and investment data
+are not sent. Automated recurring goal contributions are not included.
 
 ## Run
 
@@ -58,7 +64,8 @@ Transactions, custom categories, loans, and attachment copies stay on the
 device. Account backup can create JSON or CSV files through Android's save
 picker. The CSV account backup includes categories, transactions, loans,
 scheduled payments, and pending drafts; importing it merges records by ID and
-retains local-only records. Attachment files are omitted from CSV backups,
+retains local-only records. Financial goals and their contribution history are
+included. Attachment files are omitted from CSV backups,
 while local attachments remain intact when matching records are merged.
 Transaction CSV imports remain available separately. Talli does not retain
 Google credentials or perform automatic sync; move the backup file between

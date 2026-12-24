@@ -155,6 +155,48 @@ void main() {
       );
     });
 
+    test('round trips financial goals and calculates savings progress', () {
+      final goal = FinancialGoal(
+        id: 'goal-1',
+        name: 'First home',
+        type: FinancialGoalType.home,
+        option: 'Apartment',
+        targetAmount: 1000000,
+        description: 'Save for a down payment.',
+        duration: 2,
+        durationUnit: GoalDurationUnit.years,
+        startDate: DateTime(2026, 1, 31),
+        contributions: [
+          FinancialGoalContribution(
+            id: 'contribution-1',
+            amount: 125000,
+            date: DateTime(2026, 2, 1),
+          ),
+        ],
+        aiPlan: 'Save a steady amount each month.',
+      );
+
+      final original = FinanceData(
+        transactions: const [],
+        categories: FinanceData.defaultCategories(),
+        financialGoals: [goal],
+      );
+      final restored = FinanceData.fromJson(original.toJson());
+      final savedGoal = restored.financialGoals.single;
+
+      expect(savedGoal.toJson(), goal.toJson());
+      expect(savedGoal.savedAmount, 125000);
+      expect(savedGoal.remainingAmount, 875000);
+      expect(savedGoal.progress, 0.125);
+      expect(savedGoal.targetDate, DateTime(2028, 1, 31));
+      expect(
+          FinanceData.fromJson({
+            'transactions': <Object?>[],
+            'categories': <Object?>[],
+          }).financialGoals,
+          isEmpty);
+    });
+
     test('loads legacy loans without name or description fields', () {
       final restored = FinanceLoan.fromJson({
         'id': 'legacy-loan',
