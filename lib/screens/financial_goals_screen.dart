@@ -13,6 +13,7 @@ class FinancialGoalsScreen extends StatefulWidget {
     required this.data,
     required this.service,
     required this.onChanged,
+    this.maskAmounts = false,
     super.key,
   });
 
@@ -20,6 +21,7 @@ class FinancialGoalsScreen extends StatefulWidget {
   final FinanceData data;
   final GeminiAiService service;
   final Future<bool> Function(List<FinancialGoal>) onChanged;
+  final bool maskAmounts;
 
   @override
   State<FinancialGoalsScreen> createState() => _FinancialGoalsScreenState();
@@ -38,7 +40,10 @@ class _FinancialGoalsScreenState extends State<FinancialGoalsScreen> {
   Future<void> _openForm([FinancialGoal? existing]) async {
     final goal = await Navigator.of(context).push<FinancialGoal>(
       MaterialPageRoute(
-        builder: (_) => FinancialGoalFormScreen(existing: existing),
+        builder: (_) => FinancialGoalFormScreen(
+          existing: existing,
+          maskAmounts: widget.maskAmounts,
+        ),
       ),
     );
     if (goal == null) return;
@@ -65,6 +70,7 @@ class _FinancialGoalsScreenState extends State<FinancialGoalsScreen> {
           key: formKey,
           child: TextFormField(
             autofocus: true,
+            obscureText: widget.maskAmounts,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             onChanged: (value) => amountText = value,
             decoration: const InputDecoration(
@@ -168,7 +174,21 @@ class _FinancialGoalsScreenState extends State<FinancialGoalsScreen> {
 
   Widget _goalCard(FinancialGoal goal) {
     final colors = Theme.of(context).colorScheme;
-    final remaining = goal.remainingAmount;
+    final linkedTransactions = widget.data.transactions
+        .where(
+          (transaction) =>
+              transaction.financialGoalId == goal.id && !transaction.isDraft,
+        )
+        .toList();
+    final savedAmount = goal.savedAmount +
+        linkedTransactions.fold<double>(
+          0,
+          (total, transaction) => total + transaction.amount,
+        );
+    final progress =
+        (savedAmount / goal.targetAmount).clamp(0.0, 1.0).toDouble();
+    final remaining =
+        (goal.targetAmount - savedAmount).clamp(0.0, double.infinity);
     return Card(
       key: ValueKey('financial-goal-${goal.id}'),
       elevation: 0,
@@ -225,12 +245,14 @@ class _FinancialGoalsScreenState extends State<FinancialGoalsScreen> {
               children: [
                 Expanded(
                   child: Text(
-                    '${_currency.format(goal.savedAmount)} saved',
+                    widget.maskAmounts
+                        ? '${(progress * 100).round()}% saved'
+                        : '${_currency.format(savedAmount)} saved',
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
                 Text(
-                  '${(goal.progress * 100).round()}%',
+                  '${(progress * 100).round()}%',
                   style: TextStyle(
                     color: colors.primary,
                     fontWeight: FontWeight.w800,
@@ -240,21 +262,25 @@ class _FinancialGoalsScreenState extends State<FinancialGoalsScreen> {
             ),
             const SizedBox(height: 7),
             LinearProgressIndicator(
-              value: goal.progress,
+              value: progress,
               minHeight: 8,
               borderRadius: BorderRadius.circular(8),
             ),
             const SizedBox(height: 7),
             Text(
-              remaining <= 0
-                  ? 'Goal reached · target ${_currency.format(goal.targetAmount)}'
-                  : '${_currency.format(remaining)} to go of ${_currency.format(goal.targetAmount)}',
+              widget.maskAmounts
+                  ? remaining <= 0
+                      ? 'Goal reached'
+                      : '${((remaining / goal.targetAmount) * 100).round()}% remaining'
+                  : remaining <= 0
+                      ? 'Goal reached · target ${_currency.format(goal.targetAmount)}'
+                      : '${_currency.format(remaining)} to go of ${_currency.format(goal.targetAmount)}',
               style: TextStyle(color: colors.onSurfaceVariant),
             ),
             const SizedBox(height: 3),
             Text(
               'Target ${DateFormat.yMMMd().format(goal.targetDate)} · '
-              '${goal.contributions.length} contributions',
+              '${goal.contributions.length + linkedTransactions.length} contributions',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: colors.onSurfaceVariant,
                   ),
@@ -302,7 +328,11 @@ class _FinancialGoalsScreenState extends State<FinancialGoalsScreen> {
                     ?.copyWith(fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 6),
-              AiResponseContent(text: plan),
+              AiResponseContent(
+                text: widget.maskAmounts
+                    ? 'AI plan is hidden while amount masking is enabled because it may contain exact financial values.'
+                    : plan,
+              ),
             ],
           ],
         ),
@@ -376,9 +406,14 @@ class _FinancialGoalsScreenState extends State<FinancialGoalsScreen> {
 }
 
 class FinancialGoalFormScreen extends StatefulWidget {
-  const FinancialGoalFormScreen({this.existing, super.key});
+  const FinancialGoalFormScreen({
+    this.existing,
+    this.maskAmounts = false,
+    super.key,
+  });
 
   final FinancialGoal? existing;
+  final bool maskAmounts;
 
   @override
   State<FinancialGoalFormScreen> createState() =>
@@ -518,6 +553,7 @@ class _FinancialGoalFormScreenState extends State<FinancialGoalFormScreen> {
             TextFormField(
               key: const ValueKey('goal-amount'),
               controller: _amountController,
+              obscureText: widget.maskAmounts,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
               decoration: const InputDecoration(

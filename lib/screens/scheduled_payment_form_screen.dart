@@ -10,11 +10,13 @@ class ScheduledPaymentFormScreen extends StatefulWidget {
   const ScheduledPaymentFormScreen({
     required this.categories,
     this.existing,
+    this.maskAmounts = false,
     super.key,
   });
 
   final List<FinanceCategory> categories;
   final FinanceScheduledPayment? existing;
+  final bool maskAmounts;
 
   @override
   State<ScheduledPaymentFormScreen> createState() =>
@@ -144,6 +146,7 @@ class _ScheduledPaymentFormScreenState
             TextFormField(
               key: const ValueKey('scheduled-payment-amount'),
               controller: _amountController,
+              obscureText: widget.maskAmounts,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
               decoration: const InputDecoration(

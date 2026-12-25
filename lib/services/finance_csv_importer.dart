@@ -46,6 +46,10 @@ class FinanceCsvImporter {
     final timeIndex = _headerIndex(headers, const {'time', 'transactiontime'});
     final descriptionIndex =
         _headerIndex(headers, const {'description', 'details', 'notes'});
+    final notesIndex = _headerIndex(
+      headers,
+      const {'transactionnotes', 'additionalnotes', 'memo'},
+    );
 
     if (dateIndex < 0 ||
         amountIndex < 0 ||
@@ -76,6 +80,7 @@ class FinanceCsvImporter {
         final categoryName = valueAt(categoryIndex);
         final subcategory = valueAt(subcategoryIndex);
         final title = valueAt(descriptionIndex);
+        final notes = valueAt(notesIndex);
         if (dateText.isEmpty ||
             amountText.isEmpty ||
             categoryName.isEmpty ||
@@ -104,6 +109,7 @@ class FinanceCsvImporter {
             categoryId: category.id,
             subcategory: subcategory,
             description: title.isEmpty ? subcategory : title,
+            notes: notes,
             occurredAt: occurredAt,
             attachments: const [],
           ),

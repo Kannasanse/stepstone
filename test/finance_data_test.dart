@@ -17,6 +17,9 @@ void main() {
             subcategory: 'Groceries',
             description: 'Weekly shop',
             occurredAt: DateTime.utc(2025, 5, 1, 10, 30),
+            notes: 'Buy for the week',
+            financialGoalId: 'goal-1',
+            manualBudgetIds: const ['budget-1'],
             attachments: const [
               AttachmentRef(
                 path: '/local/receipt.jpg',
@@ -37,6 +40,17 @@ void main() {
             isCustom: true,
           ),
         ],
+        budgets: [
+          FinanceBudget(
+            id: 'budget-1',
+            name: 'Groceries',
+            amount: 500,
+            type: FinanceBudgetType.expense,
+            period: FinanceBudgetPeriod.month,
+            startDate: DateTime(2025, 5, 1),
+            includedCategoryIds: const ['custom_1'],
+          ),
+        ],
       );
 
       final restored = FinanceData.fromJson(original.toJson());
@@ -49,6 +63,11 @@ void main() {
         restored.transactions.single.attachments.single.name,
         'receipt.jpg',
       );
+      expect(restored.transactions.single.notes, 'Buy for the week');
+      expect(restored.transactions.single.financialGoalId, 'goal-1');
+      expect(restored.transactions.single.manualBudgetIds, ['budget-1']);
+      expect(restored.budgets.single.name, 'Groceries');
+      expect(restored.budgets.single.includedCategoryIds, ['custom_1']);
       expect(restored.categories.single.subcategories, ['Food', 'Vet']);
       expect(restored.categories.single.isCustom, isTrue);
       expect(restored.categories.single.iconKey, 'pets');

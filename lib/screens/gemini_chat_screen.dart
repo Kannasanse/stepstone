@@ -9,11 +9,13 @@ class GeminiChatScreen extends StatefulWidget {
   const GeminiChatScreen({
     required this.data,
     required this.service,
+    this.maskAmounts = false,
     super.key,
   });
 
   final FinanceData data;
   final GeminiAiService service;
+  final bool maskAmounts;
 
   @override
   State<GeminiChatScreen> createState() => _GeminiChatScreenState();
@@ -186,7 +188,13 @@ class _GeminiChatScreenState extends State<GeminiChatScreen> {
                   ? Text(message.text, style: TextStyle(color: textColor))
                   : DefaultTextStyle(
                       style: TextStyle(color: textColor),
-                      child: AiResponseContent(text: message.text),
+                      child: AiResponseContent(
+                        text: widget.maskAmounts &&
+                                message.text !=
+                                    'Ask about the spending, income, loan summaries, or upcoming payments recorded in Talli.'
+                            ? 'AI response hidden while amount masking is enabled because it may contain exact financial values.'
+                            : message.text,
+                      ),
                     ),
         ),
       ),

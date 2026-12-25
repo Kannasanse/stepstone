@@ -13,12 +13,14 @@ class LoanManagerScreen extends StatefulWidget {
     required this.initialLoans,
     required this.transactions,
     required this.onChanged,
+    this.maskAmounts = false,
     super.key,
   });
 
   final List<FinanceLoan> initialLoans;
   final List<FinanceTransaction> transactions;
   final LoanChangeHandler onChanged;
+  final bool maskAmounts;
 
   @override
   State<LoanManagerScreen> createState() => _LoanManagerScreenState();
@@ -31,7 +33,9 @@ class _LoanManagerScreenState extends State<LoanManagerScreen> {
   Future<void> _addLoan() async {
     if (_busy) return;
     final loan = await Navigator.of(context).push<FinanceLoan>(
-      MaterialPageRoute(builder: (_) => const LoanFormScreen()),
+      MaterialPageRoute(
+        builder: (_) => LoanFormScreen(maskAmounts: widget.maskAmounts),
+      ),
     );
     if (loan == null || !mounted) return;
     await _saveLoans([..._loans, loan]);
@@ -44,6 +48,7 @@ class _LoanManagerScreenState extends State<LoanManagerScreen> {
         builder: (_) => LoanFormScreen(
           existing: current,
           transactions: widget.transactions,
+          maskAmounts: widget.maskAmounts,
         ),
       ),
     );
@@ -59,6 +64,7 @@ class _LoanManagerScreenState extends State<LoanManagerScreen> {
         builder: (_) => LoanSummaryScreen(
           loan: loan,
           transactions: widget.transactions,
+          maskAmounts: widget.maskAmounts,
         ),
       ),
     );
@@ -101,118 +107,133 @@ class _LoanManagerScreenState extends State<LoanManagerScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Loans')),
-        body: _loans.isEmpty
-            ? Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(28),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.account_balance_outlined,
-                        size: 52,
-                        color: Theme.of(context).colorScheme.primary,
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'No loans added yet',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Add a loan to calculate its EMI and prepare monthly drafts for review.',
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ),
-                ),
-              )
-            : ListView.separated(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 100),
-                itemCount: _loans.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 10),
-                itemBuilder: (context, index) {
-                  final loan = _loans[index];
-                  return Card(
-                    child: ListTile(
-                      contentPadding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-                      leading: CircleAvatar(
-                        backgroundColor:
-                            Theme.of(context).colorScheme.tertiaryContainer,
-                        child: Icon(
-                          Icons.account_balance_wallet_outlined,
-                          color:
-                              Theme.of(context).colorScheme.onTertiaryContainer,
-                        ),
-                      ),
-                      title: Text(
-                        '${loan.name} · ${_formatCurrency(loan.principal)}',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      subtitle: Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Text(
-                          '${loan.description.isNotEmpty ? '${loan.description}\n' : ''}'
-                          '${_formatCurrency(loan.emiAmount)} monthly · '
-                          '${loan.annualInterestRate}% p.a. · '
-                          '${loan.tenureMonths} months\n'
-                          'Starts ${_date(loan.startDate)} · '
-                          'First EMI ${_date(loan.firstEmiDate)}',
-                        ),
-                      ),
-                      isThreeLine: true,
-                      onTap: _busy ? null : () => _openSummary(loan),
-                      trailing: PopupMenuButton<_LoanAction>(
-                        tooltip: 'Loan actions',
-                        enabled: !_busy,
-                        onSelected: (action) {
-                          switch (action) {
-                            case _LoanAction.summary:
-                              _openSummary(loan);
-                              return;
-                            case _LoanAction.edit:
-                              _editLoan(loan);
-                              return;
-                            case _LoanAction.remove:
-                              _deleteLoan(loan);
-                              return;
-                          }
-                        },
-                        itemBuilder: (context) => const [
-                          PopupMenuItem(
-                            value: _LoanAction.summary,
-                            child: Text('Loan summary'),
-                          ),
-                          PopupMenuItem(
-                            value: _LoanAction.edit,
-                            child: Text('Edit loan'),
-                          ),
-                          PopupMenuItem(
-                            value: _LoanAction.remove,
-                            child: Text('Remove loan'),
-                          ),
-                        ],
+  Widget build(BuildContext context) {
+    final totalPrincipal =
+        _loans.fold<double>(0, (total, loan) => total + loan.principal);
+    final totalEmi =
+        _loans.fold<double>(0, (total, loan) => total + loan.emiAmount);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Loans')),
+      body: _loans.isEmpty
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.account_balance_outlined,
+                      size: 52,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'No loans added yet',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                  );
-                },
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Add a loan to calculate its EMI and prepare monthly drafts for review.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
               ),
-        floatingActionButton: FloatingActionButton.extended(
-          onPressed: _busy ? null : _addLoan,
-          icon: const Icon(Icons.add),
-          label: const Text('Add loan'),
-        ),
-      );
+            )
+          : ListView.separated(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 100),
+              itemCount: _loans.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 10),
+              itemBuilder: (context, index) {
+                final loan = _loans[index];
+                final principalLabel = widget.maskAmounts
+                    ? _percentageShare(loan.principal, totalPrincipal)
+                    : _formatCurrency(loan.principal);
+                final emiLabel = widget.maskAmounts
+                    ? _percentageShare(loan.emiAmount, totalEmi)
+                    : _formatCurrency(loan.emiAmount);
+                return Card(
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                    leading: CircleAvatar(
+                      backgroundColor:
+                          Theme.of(context).colorScheme.tertiaryContainer,
+                      child: Icon(
+                        Icons.account_balance_wallet_outlined,
+                        color:
+                            Theme.of(context).colorScheme.onTertiaryContainer,
+                      ),
+                    ),
+                    title: Text(
+                      '${loan.name} · $principalLabel',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        '${loan.description.isNotEmpty ? '${loan.description}\n' : ''}'
+                        '$emiLabel ${widget.maskAmounts ? 'of total EMI' : 'monthly'} · '
+                        '${loan.annualInterestRate}% p.a. · '
+                        '${loan.tenureMonths} months\n'
+                        'Starts ${_date(loan.startDate)} · '
+                        'First EMI ${_date(loan.firstEmiDate)}',
+                      ),
+                    ),
+                    isThreeLine: true,
+                    onTap: _busy ? null : () => _openSummary(loan),
+                    trailing: PopupMenuButton<_LoanAction>(
+                      tooltip: 'Loan actions',
+                      enabled: !_busy,
+                      onSelected: (action) {
+                        switch (action) {
+                          case _LoanAction.summary:
+                            _openSummary(loan);
+                            return;
+                          case _LoanAction.edit:
+                            _editLoan(loan);
+                            return;
+                          case _LoanAction.remove:
+                            _deleteLoan(loan);
+                            return;
+                        }
+                      },
+                      itemBuilder: (context) => const [
+                        PopupMenuItem(
+                          value: _LoanAction.summary,
+                          child: Text('Loan summary'),
+                        ),
+                        PopupMenuItem(
+                          value: _LoanAction.edit,
+                          child: Text('Edit loan'),
+                        ),
+                        PopupMenuItem(
+                          value: _LoanAction.remove,
+                          child: Text('Remove loan'),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _busy ? null : _addLoan,
+        icon: const Icon(Icons.add),
+        label: const Text('Add loan'),
+      ),
+    );
+  }
 }
 
 enum _LoanAction { summary, edit, remove }
 
 String _date(DateTime date) => DateFormat('d MMM yyyy').format(date);
+
+String _percentageShare(double amount, double total) =>
+    '${(total <= 0 ? 0 : amount / total * 100).toStringAsFixed(1)}%';
 
 String _formatCurrency(double amount) => NumberFormat.currency(
       locale: 'en_IN',

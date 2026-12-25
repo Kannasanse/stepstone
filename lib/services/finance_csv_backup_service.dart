@@ -25,6 +25,8 @@ class CsvBackupImportResult {
     required this.updatedScheduledPayments,
     required this.addedFinancialGoals,
     required this.updatedFinancialGoals,
+    required this.addedBudgets,
+    required this.updatedBudgets,
   });
 
   final FinanceData data;
@@ -38,6 +40,8 @@ class CsvBackupImportResult {
   final int updatedScheduledPayments;
   final int addedFinancialGoals;
   final int updatedFinancialGoals;
+  final int addedBudgets;
+  final int updatedBudgets;
 }
 
 class FinanceCsvBackupService {
@@ -52,7 +56,7 @@ class FinanceCsvBackupService {
         'format',
         jsonEncode({
           'format': 'talli-csv-backup',
-          'version': 3,
+          'version': 4,
           'themeMode': data.themeMode.name,
         }),
       ],
@@ -70,6 +74,8 @@ class FinanceCsvBackupService {
         ['scheduledPayment', payment.id, jsonEncode(payment.toJson())],
       for (final goal in data.financialGoals)
         ['financialGoal', goal.id, jsonEncode(goal.toJson())],
+      for (final budget in data.budgets)
+        ['budget', budget.id, jsonEncode(budget.toJson())],
     ];
     return CsvCodec.encode(rows);
   }
@@ -111,6 +117,7 @@ class FinanceCsvBackupService {
     final financialGoals = {
       for (final item in current.financialGoals) item.id: item,
     };
+    final budgets = {for (final item in current.budgets) item.id: item};
     var themeMode = current.themeMode;
     var foundMetadata = false;
     var addedTransactions = 0;
@@ -123,6 +130,8 @@ class FinanceCsvBackupService {
     var updatedScheduledPayments = 0;
     var addedFinancialGoals = 0;
     var updatedFinancialGoals = 0;
+    var addedBudgets = 0;
+    var updatedBudgets = 0;
 
     for (var index = 1; index < rows.length; index++) {
       final row = rows[index];
@@ -154,7 +163,8 @@ class FinanceCsvBackupService {
             if (value['format'] != 'talli-csv-backup' ||
                 (value['version'] != 1 &&
                     value['version'] != 2 &&
-                    value['version'] != 3)) {
+                    value['version'] != 3 &&
+                    value['version'] != 4)) {
               throw const FormatException(
                 'This Talli backup version is not supported.',
               );
@@ -201,6 +211,9 @@ class FinanceCsvBackupService {
                   scheduledPaymentId: transaction.scheduledPaymentId,
                   scheduledPaymentOccurrence:
                       transaction.scheduledPaymentOccurrence,
+                  notes: transaction.notes,
+                  financialGoalId: transaction.financialGoalId,
+                  manualBudgetIds: transaction.manualBudgetIds,
                 );
               }
             } else {
@@ -234,6 +247,15 @@ class FinanceCsvBackupService {
               addedFinancialGoals++;
             }
             financialGoals[id] = goal;
+          case 'budget':
+            final budget = FinanceBudget.fromJson(value);
+            _validateRecordId(id, budget.id);
+            if (budgets.containsKey(id)) {
+              updatedBudgets++;
+            } else {
+              addedBudgets++;
+            }
+            budgets[id] = budget;
           default:
             throw FormatException('Unknown record type "$type".');
         }
@@ -257,6 +279,7 @@ class FinanceCsvBackupService {
         loans: loans.values.toList(),
         scheduledPayments: scheduledPayments.values.toList(),
         financialGoals: financialGoals.values.toList(),
+        budgets: budgets.values.toList(),
         themeMode: themeMode,
       ),
       addedTransactions: addedTransactions,
@@ -269,6 +292,8 @@ class FinanceCsvBackupService {
       updatedScheduledPayments: updatedScheduledPayments,
       addedFinancialGoals: addedFinancialGoals,
       updatedFinancialGoals: updatedFinancialGoals,
+      addedBudgets: addedBudgets,
+      updatedBudgets: updatedBudgets,
     );
   }
 

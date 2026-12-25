@@ -11,11 +11,13 @@ class SpendAnalyserScreen extends StatefulWidget {
   const SpendAnalyserScreen({
     required this.data,
     required this.service,
+    this.maskAmounts = false,
     super.key,
   });
 
   final FinanceData data;
   final GeminiAiService service;
+  final bool maskAmounts;
 
   @override
   State<SpendAnalyserScreen> createState() => _SpendAnalyserScreenState();
@@ -31,6 +33,10 @@ class _SpendAnalyserScreenState extends State<SpendAnalyserScreen> {
         symbol: '₹',
         decimalDigits: 2,
       );
+
+  String _amount(double value, double total) => widget.maskAmounts
+      ? '${(total <= 0 ? 0 : value / total * 100).toStringAsFixed(1)}% of total'
+      : _currency.format(value);
 
   Future<void> _analyse() async {
     setState(() {
@@ -60,6 +66,7 @@ class _SpendAnalyserScreenState extends State<SpendAnalyserScreen> {
         builder: (_) => GeminiChatScreen(
           data: widget.data,
           service: widget.service,
+          maskAmounts: widget.maskAmounts,
         ),
       ),
     );
@@ -146,7 +153,7 @@ class _SpendAnalyserScreenState extends State<SpendAnalyserScreen> {
                       child: _metric(
                         context: context,
                         label: 'Total spent',
-                        value: _currency.format(total),
+                        value: _amount(total, total),
                         icon: Icons.account_balance_wallet_outlined,
                       ),
                     ),
@@ -164,7 +171,7 @@ class _SpendAnalyserScreenState extends State<SpendAnalyserScreen> {
                       child: _metric(
                         context: context,
                         label: 'Avg. per active month',
-                        value: _currency.format(average),
+                        value: _amount(average, total),
                         icon: Icons.trending_up_rounded,
                       ),
                     ),
@@ -190,6 +197,7 @@ class _SpendAnalyserScreenState extends State<SpendAnalyserScreen> {
       ..sort((a, b) => b.value.compareTo(a.value));
     if (categories.isEmpty) return const SizedBox.shrink();
     final maximum = categories.first.value;
+    final total = categories.fold<double>(0, (sum, item) => sum + item.value);
 
     return Card(
       elevation: 0,
@@ -219,7 +227,9 @@ class _SpendAnalyserScreenState extends State<SpendAnalyserScreen> {
                           ),
                         ),
                         Text(
-                          _currency.format(category.value),
+                          widget.maskAmounts
+                              ? '${(category.value / total * 100).toStringAsFixed(1)}%'
+                              : _currency.format(category.value),
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                       ],
@@ -229,7 +239,9 @@ class _SpendAnalyserScreenState extends State<SpendAnalyserScreen> {
                       borderRadius: BorderRadius.circular(8),
                       child: LinearProgressIndicator(
                         minHeight: 7,
-                        value: category.value / maximum,
+                        value: widget.maskAmounts
+                            ? category.value / total
+                            : category.value / maximum,
                         backgroundColor:
                             Theme.of(context).colorScheme.surfaceContainerHigh,
                       ),
@@ -328,7 +340,9 @@ class _SpendAnalyserScreenState extends State<SpendAnalyserScreen> {
                       ),
                       AiResponseContent(
                         key: const ValueKey('spend-analysis-result'),
-                        text: analysis.text,
+                        text: widget.maskAmounts
+                            ? 'AI narrative is hidden while amount masking is enabled because it may contain exact financial values.'
+                            : analysis.text,
                       ),
                     ],
                   ),

@@ -515,7 +515,14 @@ ${jsonEncode(summary.toApiJson())}
     final safeName = _redactKnownDetails(goal.name, privateTerms);
     final safeOption = _redactKnownDetails(goal.option, privateTerms);
     final safeDescription = _redactKnownDetails(goal.description, privateTerms);
-    final remaining = goal.remainingAmount;
+    final linkedTransactions = data.transactions
+        .where(
+          (transaction) =>
+              transaction.financialGoalId == goal.id && !transaction.isDraft,
+        )
+        .fold<double>(0, (total, transaction) => total + transaction.amount);
+    final alreadySaved = goal.savedAmount + linkedTransactions;
+    final remaining = math.max(0.0, goal.targetAmount - alreadySaved);
     final durationMonths = switch (goal.durationUnit) {
       GoalDurationUnit.days => math.max(1, (goal.duration / 30.44).ceil()),
       GoalDurationUnit.months => goal.duration,
@@ -527,7 +534,7 @@ ${jsonEncode(summary.toApiJson())}
       'goalOption': safeOption,
       'description': safeDescription.isEmpty ? null : safeDescription,
       'targetAmount': goal.targetAmount,
-      'alreadySaved': goal.savedAmount,
+      'alreadySaved': alreadySaved,
       'remainingAmount': remaining,
       'targetDuration': {
         'value': goal.duration,

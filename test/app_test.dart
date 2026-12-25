@@ -119,7 +119,7 @@ void main() {
     final preferences = await SharedPreferences.getInstance();
     expect(
       preferences.getStringList('dashboard_widget_order_v1'),
-      ['upcoming', 'overview', 'activity', 'chart'],
+      ['budgets', 'upcoming', 'activity', 'overview', 'chart'],
     );
   });
 
@@ -180,6 +180,7 @@ void main() {
         .data;
 
     expect(filteredBalance, isNot(initialBalance));
+    await _scrollDashboardToText(tester, find.text('Market purchase'));
     expect(find.text('Market purchase'), findsOneWidget);
     expect(find.text('Apartment rent'), findsNothing);
   });
@@ -245,7 +246,7 @@ void main() {
       categoryId: 'expense_food',
       subcategory: 'Groceries',
       description: 'Market',
-      occurredAt: DateTime(2026, 12, 19),
+      occurredAt: DateTime.now(),
       attachments: const [],
     );
     final data = FinanceData(
@@ -266,6 +267,110 @@ void main() {
     expect(find.byIcon(Icons.north_east_rounded), findsNothing);
   });
 
+  testWidgets('paid upcoming transactions leave the upcoming list', (
+    tester,
+  ) async {
+    final futureDate = DateTime.now().add(const Duration(days: 2));
+    final transaction = FinanceTransaction.create(
+      kind: TransactionKind.expense,
+      amount: 42,
+      categoryId: 'expense_food',
+      subcategory: 'Groceries',
+      description: 'Future groceries',
+      occurredAt: futureDate,
+      attachments: const [],
+      isDraft: true,
+    );
+    final data = FinanceData(
+      transactions: [transaction],
+      categories: FinanceData.defaultCategories(),
+    );
+    SharedPreferences.setMockInitialValues({
+      'finance_tracker_data_v1': jsonEncode(data.toJson()),
+    });
+
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+
+    final upcomingKey =
+        ValueKey('upcoming-payment-transaction-${transaction.id}');
+    expect(find.byKey(upcomingKey), findsOneWidget);
+    await _scrollUntilTouchable(
+      tester,
+      find.byKey(ValueKey('mark-upcoming-paid-${transaction.id}')),
+      find.byKey(const ValueKey('dashboard-list')),
+    );
+    await tester.tap(
+      find.byKey(ValueKey('mark-upcoming-paid-${transaction.id}')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(upcomingKey), findsNothing);
+    final preferences = await SharedPreferences.getInstance();
+    final saved = FinanceData.fromJson(
+      jsonDecode(preferences.getString('finance_tracker_data_v1')!)
+          as Map<String, dynamic>,
+    );
+    expect(saved.transactions.single.isDraft, isFalse);
+  });
+
+  testWidgets('duplicate copies a transaction and highlights the newest', (
+    tester,
+  ) async {
+    final now = DateTime.now();
+    final previous = FinanceTransaction.create(
+      kind: TransactionKind.expense,
+      amount: 10,
+      categoryId: 'expense_food',
+      subcategory: 'Groceries',
+      description: 'Earlier purchase',
+      occurredAt: now.subtract(const Duration(minutes: 1)),
+      attachments: const [],
+    );
+    final latest = FinanceTransaction.create(
+      kind: TransactionKind.expense,
+      amount: 25,
+      categoryId: 'expense_food',
+      subcategory: 'Groceries',
+      description: 'Latest purchase',
+      occurredAt: now,
+      attachments: const [],
+    );
+    final data = FinanceData(
+      transactions: [previous, latest],
+      categories: FinanceData.defaultCategories(),
+    );
+    SharedPreferences.setMockInitialValues({
+      'finance_tracker_data_v1': jsonEncode(data.toJson()),
+    });
+
+    await tester.pumpWidget(const FinanceTrackerApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Transactions').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('LATEST'), findsOneWidget);
+    await tester.tap(find.byTooltip('Transaction options').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Duplicate'));
+    await tester.pumpAndSettle();
+
+    final preferences = await SharedPreferences.getInstance();
+    final saved = FinanceData.fromJson(
+      jsonDecode(preferences.getString('finance_tracker_data_v1')!)
+          as Map<String, dynamic>,
+    );
+    expect(saved.transactions, hasLength(3));
+    final duplicate = saved.transactions.last;
+    expect(duplicate.description, latest.description);
+    expect(duplicate.amount, latest.amount);
+    expect(duplicate.categoryId, latest.categoryId);
+    expect(duplicate.occurredAt.year, now.year);
+    expect(duplicate.occurredAt.month, now.month);
+    expect(duplicate.occurredAt.day, now.day);
+    expect(find.text('LATEST'), findsOneWidget);
+  });
+
   testWidgets('bottom navigation switches between all three tabs', (
     tester,
   ) async {
@@ -273,6 +378,7 @@ void main() {
     await tester.pumpWidget(const FinanceTrackerApp());
     await tester.pumpAndSettle();
 
+    await _scrollDashboardToText(tester, find.text('Recent activity'));
     expect(find.text('Recent activity'), findsOneWidget);
     await tester.tap(find.text('Transactions').last);
     await tester.pumpAndSettle();
@@ -280,17 +386,16 @@ void main() {
 
     await tester.tap(find.text('Settings').last);
     await tester.pumpAndSettle();
-    await _scrollSettings(tester);
+    await _scrollSettingsToText(tester, 'Account backup');
+    expect(find.text('Google Drive backup'), findsOneWidget);
+    await _scrollSettingsToText(tester, 'Manage categories');
     await tester.ensureVisible(find.text('Manage categories'));
     expect(find.text('Manage categories'), findsOneWidget);
     expect(find.text('Private by design'), findsNothing);
-    await tester.drag(find.byType(ListView).last, const Offset(0, 1000));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Account backup'));
-    expect(find.textContaining('Google Drive'), findsNothing);
 
     await tester.tap(find.text('Dashboard').last);
     await tester.pumpAndSettle();
+    await _scrollDashboardToText(tester, find.text('Recent activity'));
     expect(find.text('Recent activity'), findsOneWidget);
   });
 
@@ -301,8 +406,10 @@ void main() {
     await tester.tap(find.text('Settings').last);
     await tester.pumpAndSettle();
 
-    await _scrollSettings(tester, distance: 1000);
+    await _scrollSettingsToText(tester, 'Appearance');
     final themeSelector = find.byType(SegmentedButton<AppThemeMode>);
+    await tester.drag(find.byType(ListView).last, const Offset(0, -250));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(themeSelector);
     var selectorRect = tester.getRect(themeSelector);
     await tester.tapAt(
@@ -357,16 +464,23 @@ void main() {
 
     await tester.tap(find.byTooltip('Add transaction'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextFormField).first, '42.50');
-    await tester.enterText(find.byType(TextFormField).last, 'Lunch');
+    await tester.enterText(
+      find.byKey(const ValueKey('transaction-amount')),
+      '42.50',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('transaction-title')),
+      'Lunch',
+    );
     await tester.drag(find.byType(ListView), const Offset(0, -600));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Save transaction'));
+    await _scrollToTransactionSave(tester);
+    await tester.tap(find.byKey(const ValueKey('save-transaction-button')));
     await tester.pumpAndSettle();
 
+    await _scrollDashboardToText(tester, find.text('Lunch'));
     expect(find.text('Lunch'), findsOneWidget);
     expect(find.text('Food & dining · Groceries'), findsOneWidget);
-    expect(find.textContaining('Groceries'), findsOneWidget);
   });
 
   testWidgets('creates a loan with an estimated monthly EMI', (tester) async {
@@ -376,8 +490,7 @@ void main() {
 
     await tester.tap(find.text('Settings').last);
     await tester.pumpAndSettle();
-    await _scrollSettings(tester, distance: 300);
-    await tester.ensureVisible(find.text('Manage loans'));
+    await _scrollSettingsToText(tester, 'Manage loans');
     await tester.tap(find.text('Manage loans'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Add loan'));
@@ -470,8 +583,7 @@ void main() {
 
     await tester.tap(find.text('Settings').last);
     await tester.pumpAndSettle();
-    await _scrollSettings(tester, distance: 300);
-    await tester.ensureVisible(find.text('Scheduled payments'));
+    await _scrollSettingsToText(tester, 'Scheduled payments');
     await tester.tap(find.text('Scheduled payments'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Add payment'));
@@ -540,6 +652,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('EMI drafts to review'), findsOneWidget);
     expect(find.text('Loan EMI'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('transaction-period-month')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save').first);
     await tester.pumpAndSettle();
 
@@ -595,29 +709,39 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Add transaction'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextFormField).first, '42.50');
+    await tester.enterText(
+      find.byKey(const ValueKey('transaction-amount')),
+      '42.50',
+    );
     await tester.enterText(
       find.byKey(const ValueKey('transaction-title')),
       'Expense title',
     );
     await tester.drag(find.byType(ListView), const Offset(0, -600));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Save transaction'));
+    await _scrollToTransactionSave(tester);
+    await tester.tap(find.byKey(const ValueKey('save-transaction-button')));
     await tester.pumpAndSettle();
+    await _scrollDashboardToText(tester, find.text('Expense title'));
     expect(_amountHasColor(tester, '42.50', const Color(0xFFC62828)), isTrue);
 
     await tester.tap(find.byTooltip('Add transaction'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Income'));
-    await tester.enterText(find.byType(TextFormField).first, '8.00');
+    await tester.enterText(
+      find.byKey(const ValueKey('transaction-amount')),
+      '8.00',
+    );
     await tester.enterText(
       find.byKey(const ValueKey('transaction-title')),
       'Income title',
     );
     await tester.drag(find.byType(ListView), const Offset(0, -600));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Save transaction'));
+    await _scrollToTransactionSave(tester);
+    await tester.tap(find.byKey(const ValueKey('save-transaction-button')));
     await tester.pumpAndSettle();
+    await _scrollDashboardToText(tester, find.text('Income title'));
     expect(_amountHasColor(tester, '8.00', const Color(0xFF1B7F45)), isTrue);
   });
 
@@ -630,10 +754,14 @@ void main() {
 
     await tester.tap(find.byTooltip('Add transaction'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextFormField).first, '15');
+    await tester.enterText(
+      find.byKey(const ValueKey('transaction-amount')),
+      '15',
+    );
     await tester.drag(find.byType(ListView), const Offset(0, -600));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Save transaction'));
+    await _scrollToTransactionSave(tester);
+    await tester.tap(find.byKey(const ValueKey('save-transaction-button')));
     await tester.pumpAndSettle();
 
     expect(find.text('Enter a title'), findsOneWidget);
@@ -646,11 +774,13 @@ void main() {
     );
     await tester.drag(find.byType(ListView), const Offset(0, -600));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Save transaction'));
+    await _scrollToTransactionSave(tester);
+    await tester.tap(find.byKey(const ValueKey('save-transaction-button')));
     await tester.pumpAndSettle();
 
+    await _scrollDashboardToText(tester, find.text('Weekly groceries'));
     expect(find.text('Weekly groceries'), findsOneWidget);
-    expect(find.textContaining('Groceries'), findsOneWidget);
+    expect(find.text('Food & dining · Groceries'), findsOneWidget);
   });
 
   testWidgets('new transaction shows amount and title before categories', (
@@ -735,7 +865,7 @@ void main() {
 
     await tester.tap(find.text('Settings').last);
     await tester.pumpAndSettle();
-    await _scrollSettings(tester);
+    await _scrollSettingsToText(tester, 'Manage categories');
     await tester.ensureVisible(find.text('Manage categories'));
     await tester.tap(find.text('Manage categories'));
     await tester.pumpAndSettle();
@@ -788,7 +918,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings').last);
     await tester.pumpAndSettle();
-    await _scrollSettings(tester);
+    await _scrollSettingsToText(tester, 'Manage categories');
     await tester.ensureVisible(find.text('Manage categories'));
     await tester.tap(find.text('Manage categories'));
     await tester.pumpAndSettle();
@@ -841,12 +971,69 @@ bool _amountHasColor(WidgetTester tester, String amount, Color color) => tester
     .widgetList<Text>(find.textContaining(amount))
     .any((text) => text.style?.color == color);
 
-Future<void> _scrollSettings(
-  WidgetTester tester, {
-  double distance = 600,
-}) async {
-  await tester.drag(find.byType(ListView).last, Offset(0, -distance));
-  await tester.pumpAndSettle();
+Future<void> _scrollSettingsToText(WidgetTester tester, String text) async {
+  final settingsList = find.byType(ListView).last;
+  final target = find.text(text);
+  final viewportHeight =
+      tester.view.physicalSize.height / tester.view.devicePixelRatio;
+  for (var attempt = 0; attempt < 80; attempt++) {
+    if (target.evaluate().isNotEmpty) {
+      final rect = tester.getRect(target);
+      if (rect.top >= 0 && rect.bottom <= viewportHeight - 120) return;
+    }
+    await tester.drag(settingsList, const Offset(0, -100));
+    await tester.pumpAndSettle();
+  }
+}
+
+Future<void> _scrollToTransactionSave(WidgetTester tester) async {
+  final saveButton = find.byKey(const ValueKey('save-transaction-button'));
+  final formList = find.byType(ListView).last;
+  final viewportHeight =
+      tester.view.physicalSize.height / tester.view.devicePixelRatio;
+  for (var attempt = 0; attempt < 8; attempt++) {
+    if (saveButton.evaluate().isEmpty) {
+      await tester.drag(formList, const Offset(0, -250));
+      await tester.pumpAndSettle();
+      continue;
+    }
+    final rect = tester.getRect(saveButton);
+    if (rect.top >= 0 && rect.bottom <= viewportHeight - 40) return;
+    await tester.drag(formList, const Offset(0, -250));
+    await tester.pumpAndSettle();
+  }
+}
+
+Future<void> _scrollUntilTouchable(
+  WidgetTester tester,
+  Finder target,
+  Finder scrollable,
+) async {
+  final viewportHeight =
+      tester.view.physicalSize.height / tester.view.devicePixelRatio;
+  for (var attempt = 0; attempt < 8; attempt++) {
+    if (target.evaluate().isEmpty) {
+      await tester.drag(scrollable, const Offset(0, -120));
+      await tester.pumpAndSettle();
+      continue;
+    }
+    final rect = tester.getRect(target);
+    if (rect.top >= 0 && rect.bottom <= viewportHeight - 180) return;
+    await tester.drag(scrollable, const Offset(0, -120));
+    await tester.pumpAndSettle();
+  }
+}
+
+Future<void> _scrollDashboardToText(
+  WidgetTester tester,
+  Finder target,
+) async {
+  final dashboard = find.byKey(const ValueKey('dashboard-list'));
+  for (var attempt = 0; attempt < 10 && target.evaluate().isEmpty; attempt++) {
+    await tester.drag(dashboard, const Offset(0, -400));
+    await tester.pumpAndSettle();
+  }
+  await tester.ensureVisible(target);
 }
 
 String _dateLabel(DateTime date) =>

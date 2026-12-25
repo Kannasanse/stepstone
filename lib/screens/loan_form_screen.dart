@@ -10,11 +10,13 @@ class LoanFormScreen extends StatefulWidget {
   const LoanFormScreen({
     this.existing,
     this.transactions = const [],
+    this.maskAmounts = false,
     super.key,
   });
 
   final FinanceLoan? existing;
   final List<FinanceTransaction> transactions;
+  final bool maskAmounts;
 
   @override
   State<LoanFormScreen> createState() => _LoanFormScreenState();
@@ -153,6 +155,7 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
       builder: (context) => _AddPreclosureDialog(
         loan: loan,
         transactions: widget.transactions,
+        maskAmounts: widget.maskAmounts,
       ),
     );
     if (preclosure != null && mounted) {
@@ -214,6 +217,7 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
             TextFormField(
               key: const ValueKey('loan-principal'),
               controller: _principalController,
+              obscureText: widget.maskAmounts,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
               decoration: const InputDecoration(
@@ -293,7 +297,7 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Text(
-                  'Estimated monthly EMI · ${_formatCurrency(preview)}',
+                  'Estimated monthly EMI · ${widget.maskAmounts ? _percentageOfPrincipal(preview, principal!) : _formatCurrency(preview)}',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: Theme.of(context).colorScheme.onSecondaryContainer,
@@ -326,7 +330,18 @@ class _LoanFormScreenState extends State<LoanFormScreen> {
                     child: ListTile(
                       key: ValueKey('preclosure-${preclosure.id}'),
                       leading: const Icon(Icons.payments_outlined),
-                      title: Text(_formatCurrency(preclosure.amount)),
+                      title: Text(
+                        widget.maskAmounts
+                            ? _percentageOfPrincipal(
+                                preclosure.amount,
+                                currentLoan?.principal ??
+                                    double.tryParse(
+                                      _principalController.text.trim(),
+                                    ) ??
+                                    0,
+                              )
+                            : _formatCurrency(preclosure.amount),
+                      ),
                       subtitle: Text(
                         '${DateFormat('d MMM yyyy').format(preclosure.date)} · '
                         '${_adjustmentLabel(preclosure.adjustment)}',
@@ -394,10 +409,12 @@ class _AddPreclosureDialog extends StatefulWidget {
   const _AddPreclosureDialog({
     required this.loan,
     required this.transactions,
+    required this.maskAmounts,
   });
 
   final FinanceLoan loan;
   final List<FinanceTransaction> transactions;
+  final bool maskAmounts;
 
   @override
   State<_AddPreclosureDialog> createState() => _AddPreclosureDialogState();
@@ -479,6 +496,7 @@ class _AddPreclosureDialogState extends State<_AddPreclosureDialog> {
             TextField(
               key: const ValueKey('preclosure-amount'),
               controller: _amountController,
+              obscureText: widget.maskAmounts,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
               decoration: const InputDecoration(
@@ -523,13 +541,13 @@ class _AddPreclosureDialogState extends State<_AddPreclosureDialog> {
               Text(
                 _adjustment == PreclosureAdjustment.reduceTenure
                     ? 'Tenure reduced by ${impact.monthsReduced} months'
-                    : 'EMI reduced by ${_formatCurrency(impact.emiReduction)} per month',
+                    : 'EMI reduced by ${widget.maskAmounts ? _percentageOfPrincipal(impact.emiReduction, widget.loan.principal) : _formatCurrency(impact.emiReduction)} per month',
               ),
               const SizedBox(height: 4),
               Text(
-                  'Updated balance: ${_formatCurrency(impact.updatedBalance)}'),
+                  'Updated balance: ${widget.maskAmounts ? _percentageOfPrincipal(impact.updatedBalance, widget.loan.principal) : _formatCurrency(impact.updatedBalance)}'),
               Text(
-                'Total interest savings: ${_formatCurrency(impact.interestSavings)}',
+                'Total interest savings: ${widget.maskAmounts ? _percentageOfPrincipal(impact.interestSavings, widget.loan.principal) : _formatCurrency(impact.interestSavings)}',
               ),
             ],
             if (previewError != null) ...[
@@ -599,3 +617,6 @@ String _formatCurrency(double amount) => NumberFormat.currency(
       symbol: '₹',
       decimalDigits: 2,
     ).format(amount);
+
+String _percentageOfPrincipal(double amount, double principal) =>
+    '${(principal <= 0 ? 0 : amount / principal * 100).toStringAsFixed(1)}% of principal';

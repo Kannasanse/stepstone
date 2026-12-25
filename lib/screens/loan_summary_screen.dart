@@ -9,11 +9,13 @@ class LoanSummaryScreen extends StatelessWidget {
   const LoanSummaryScreen({
     required this.loan,
     required this.transactions,
+    this.maskAmounts = false,
     super.key,
   });
 
   final FinanceLoan loan;
   final List<FinanceTransaction> transactions;
+  final bool maskAmounts;
 
   @override
   Widget build(BuildContext context) {
@@ -74,10 +76,15 @@ class LoanSummaryScreen extends StatelessWidget {
                 _BalanceCard(
                   balance: currentBalance,
                   nextEmi: nextEmi?.payment,
+                  principal: loan.principal,
+                  maskAmounts: maskAmounts,
                 ),
                 const SizedBox(height: 12),
                 _LoanDetailsCard(
-                    loan: loan, totalInterest: schedule.totalInterest),
+                  loan: loan,
+                  totalInterest: schedule.totalInterest,
+                  maskAmounts: maskAmounts,
+                ),
                 const SizedBox(height: 20),
                 Text(
                   'Preclosures',
@@ -93,7 +100,13 @@ class LoanSummaryScreen extends StatelessWidget {
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.payments_outlined),
-                      title: Text(_currency(preclosure.amount)),
+                      title: Text(
+                        _displayAmount(
+                          preclosure.amount,
+                          loan.principal,
+                          maskAmounts,
+                        ),
+                      ),
                       subtitle: Text(
                         '${_date(preclosure.date)} · '
                         '${_adjustmentName(preclosure.adjustment)}',
@@ -147,10 +160,10 @@ class LoanSummaryScreen extends StatelessWidget {
                         subtitle: Padding(
                           padding: const EdgeInsets.only(top: 5),
                           child: Text(
-                            'Principal ${_currency(installment.principal)} · '
-                            'Interest ${_currency(installment.interest)}\n'
-                            'Payment ${_currency(installment.payment)} · '
-                            'Balance ${_currency(installment.balance)}',
+                            'Principal ${_displayAmount(installment.principal, loan.principal, maskAmounts)} · '
+                            'Interest ${_displayAmount(installment.interest, loan.principal, maskAmounts)}\n'
+                            'Payment ${_displayAmount(installment.payment, loan.principal, maskAmounts)} · '
+                            'Balance ${_displayAmount(installment.balance, loan.principal, maskAmounts)}',
                           ),
                         ),
                         trailing: Text(
@@ -181,10 +194,17 @@ class LoanSummaryScreen extends StatelessWidget {
 }
 
 class _BalanceCard extends StatelessWidget {
-  const _BalanceCard({required this.balance, required this.nextEmi});
+  const _BalanceCard({
+    required this.balance,
+    required this.nextEmi,
+    required this.principal,
+    required this.maskAmounts,
+  });
 
   final double balance;
   final double? nextEmi;
+  final double principal;
+  final bool maskAmounts;
 
   @override
   Widget build(BuildContext context) => Card(
@@ -197,14 +217,16 @@ class _BalanceCard extends StatelessWidget {
               const Text('Outstanding principal'),
               const SizedBox(height: 4),
               Text(
-                _currency(balance),
+                _displayAmount(balance, principal, maskAmounts),
                 style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                       fontWeight: FontWeight.w800,
                     ),
               ),
               if (nextEmi != null) ...[
                 const SizedBox(height: 12),
-                Text('Next EMI · ${_currency(nextEmi!)}'),
+                Text(
+                  'Next EMI · ${_displayAmount(nextEmi!, principal, maskAmounts)}',
+                ),
               ],
             ],
           ),
@@ -213,10 +235,15 @@ class _BalanceCard extends StatelessWidget {
 }
 
 class _LoanDetailsCard extends StatelessWidget {
-  const _LoanDetailsCard({required this.loan, required this.totalInterest});
+  const _LoanDetailsCard({
+    required this.loan,
+    required this.totalInterest,
+    required this.maskAmounts,
+  });
 
   final FinanceLoan loan;
   final double totalInterest;
+  final bool maskAmounts;
 
   @override
   Widget build(BuildContext context) => Card(
@@ -225,12 +252,18 @@ class _LoanDetailsCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _detail('Original principal', _currency(loan.principal)),
+              _detail(
+                'Original principal',
+                maskAmounts ? '100.0% of principal' : _currency(loan.principal),
+              ),
               _detail('Interest rate', '${loan.annualInterestRate}% p.a.'),
               _detail('Original tenure', '${loan.tenureMonths} months'),
               _detail('Loan start', _date(loan.startDate)),
               _detail('First EMI due', _date(loan.firstEmiDate)),
-              _detail('Projected total interest', _currency(totalInterest)),
+              _detail(
+                'Projected total interest',
+                _displayAmount(totalInterest, loan.principal, maskAmounts),
+              ),
             ],
           ),
         ),
@@ -266,3 +299,7 @@ String _currency(double amount) => NumberFormat.currency(
       symbol: '₹',
       decimalDigits: 2,
     ).format(amount);
+
+String _displayAmount(double amount, double principal, bool masked) => masked
+    ? '${(principal <= 0 ? 0 : amount / principal * 100).toStringAsFixed(1)}% of principal'
+    : _currency(amount);

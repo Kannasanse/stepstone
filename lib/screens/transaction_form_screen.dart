@@ -6,10 +6,15 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../models/finance_data.dart';
+import '../models/upi_payment.dart';
 import '../services/attachment_storage.dart';
 import '../services/gemini_ai_service.dart';
 import '../widgets/category_icon_pack.dart';
 import '../widgets/image_attachment_preview.dart';
+
+typedef UpiPayHandler = Future<bool> Function(
+  FinanceTransaction transaction,
+);
 
 class TransactionFormScreen extends StatefulWidget {
   const TransactionFormScreen({
@@ -18,6 +23,12 @@ class TransactionFormScreen extends StatefulWidget {
     this.geminiSuggestionsEnabled = false,
     this.existing,
     this.confirmDraft = false,
+    this.upiQr,
+    this.initialCategoryId,
+    this.budgets = const [],
+    this.financialGoals = const [],
+    this.maskAmounts = false,
+    this.onUpiPay,
     super.key,
   });
 
@@ -26,6 +37,12 @@ class TransactionFormScreen extends StatefulWidget {
   final bool geminiSuggestionsEnabled;
   final FinanceTransaction? existing;
   final bool confirmDraft;
+  final UpiQrData? upiQr;
+  final String? initialCategoryId;
+  final List<FinanceBudget> budgets;
+  final List<FinancialGoal> financialGoals;
+  final bool maskAmounts;
+  final UpiPayHandler? onUpiPay;
 
   @override
   State<TransactionFormScreen> createState() => _TransactionFormScreenState();
@@ -35,6 +52,7 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
   final _formKey = GlobalKey<FormState>();
   final _amountController = TextEditingController();
   final _descriptionController = TextEditingController();
+  final _notesController = TextEditingController();
   final _attachmentStorage = AttachmentStorage();
   Timer? _suggestionDebounce;
 
@@ -43,7 +61,10 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
   String? _subcategory;
   late DateTime _occurredAt;
   late List<AttachmentRef> _attachments;
+  late bool _isPaid;
   final List<AttachmentRef> _newAttachments = [];
+  final Set<String> _manualBudgetIds = {};
+  String? _financialGoalId;
   bool _busy = false;
   bool _saved = false;
   bool _suggestingCategory = false;
@@ -60,17 +81,51 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
     return null;
   }
 
+  bool get _isFutureDated {
+    final now = DateTime.now();
+    final date = DateTime(_occurredAt.year, _occurredAt.month, _occurredAt.day);
+    return date.isAfter(DateTime(now.year, now.month, now.day));
+  }
+
+  bool get _showPaidStatus {
+    if (widget.confirmDraft) return false;
+    final existing = widget.existing;
+    if (existing?.loanId != null || existing?.scheduledPaymentId != null) {
+      return false;
+    }
+    return _isFutureDated || existing?.isDraft == true;
+  }
+
+  bool get _saveAsUnpaidUpcoming {
+    if (widget.confirmDraft) return false;
+    final existing = widget.existing;
+    if (existing?.loanId != null || existing?.scheduledPaymentId != null) {
+      return existing?.isDraft ?? false;
+    }
+    return !_isPaid && (_isFutureDated || existing?.isDraft == true);
+  }
+
   @override
   void initState() {
     super.initState();
     final existing = widget.existing;
     _kind = existing?.kind ?? TransactionKind.expense;
-    _categoryId = existing?.categoryId;
+    _categoryId = existing?.categoryId ?? widget.initialCategoryId;
     _subcategory = existing?.subcategory;
     _occurredAt = existing?.occurredAt ?? DateTime.now();
     _attachments = [...?existing?.attachments];
-    _amountController.text = existing?.amount.toString() ?? '';
-    _descriptionController.text = existing?.description ?? '';
+    _isPaid = existing == null || !existing.isDraft;
+    _amountController.text =
+        existing?.amount.toString() ?? widget.upiQr?.amount?.toString() ?? '';
+    _descriptionController.text = existing?.description ??
+        widget.upiQr?.payeeName ??
+        widget.upiQr?.payeeVpa ??
+        '';
+    _notesController.text = existing?.notes ?? '';
+    _financialGoalId = existing?.financialGoalId;
+    _manualBudgetIds.addAll(existing?.manualBudgetIds ?? const []);
+    final hasRememberedCategory = _availableCategories
+        .any((category) => category.id == widget.initialCategoryId);
     if (_selectedCategory == null) {
       final categories = _availableCategories;
       _categoryId = categories.isEmpty ? null : categories.first.id;
@@ -78,6 +133,11 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
     final subcategories = _selectedCategory?.subcategories ?? const <String>[];
     if (!subcategories.contains(_subcategory)) {
       _subcategory = subcategories.isEmpty ? null : subcategories.first;
+    }
+    if (widget.upiQr != null &&
+        !hasRememberedCategory &&
+        _descriptionController.text.trim().isNotEmpty) {
+      _onTitleChanged(_descriptionController.text);
     }
   }
 
@@ -90,9 +150,32 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
     }
     _amountController.dispose();
     _descriptionController.dispose();
+    _notesController.dispose();
     _suggestionDebounce?.cancel();
     super.dispose();
   }
+
+  List<FinanceBudget> get _matchingBudgets {
+    final categoryId = _categoryId;
+    if (categoryId == null || _saveAsUnpaidUpcoming) return const [];
+    return widget.budgets
+        .where(
+          (budget) =>
+              budget.type.transactionKind == _kind &&
+              budget.rangeFor(_occurredAt) != null &&
+              budget.matchesCategory(categoryId),
+        )
+        .toList();
+  }
+
+  List<FinanceBudget> get _availableManualBudgets => widget.budgets
+      .where(
+        (budget) =>
+            budget.type.transactionKind == _kind &&
+            budget.rangeFor(_occurredAt) != null &&
+            !_matchingBudgets.any((matched) => matched.id == budget.id),
+      )
+      .toList();
 
   void _onTitleChanged(String title) {
     _suggestionDebounce?.cancel();
@@ -319,25 +402,67 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
 
   void _save() {
     if (!_formKey.currentState!.validate()) return;
+    final result = _createTransaction();
+    _saved = true;
+    Navigator.of(context).pop(result);
+  }
+
+  FinanceTransaction _createTransaction() {
     final amount = double.parse(_amountController.text.trim());
     final category = _selectedCategory!;
-    final result = FinanceTransaction.create(
+    return FinanceTransaction.create(
       id: widget.existing?.id,
       kind: _kind,
       amount: amount,
       categoryId: category.id,
       subcategory: _subcategory!,
       description: _descriptionController.text.trim(),
+      notes: _notesController.text.trim(),
       occurredAt: _occurredAt,
       attachments: _attachments,
-      isDraft: widget.confirmDraft ? false : widget.existing?.isDraft ?? false,
+      isDraft: _saveAsUnpaidUpcoming,
       loanId: widget.existing?.loanId,
       loanInstallmentIndex: widget.existing?.loanInstallmentIndex,
       scheduledPaymentId: widget.existing?.scheduledPaymentId,
       scheduledPaymentOccurrence: widget.existing?.scheduledPaymentOccurrence,
+      financialGoalId: _financialGoalId,
+      manualBudgetIds: _manualBudgetIds
+          .where(
+            (id) => widget.budgets.any(
+              (budget) =>
+                  budget.id == id &&
+                  budget.type.transactionKind == _kind &&
+                  budget.rangeFor(_occurredAt) != null,
+            ),
+          )
+          .toList(),
     );
-    _saved = true;
-    Navigator.of(context).pop(result);
+  }
+
+  Future<void> _payWithUpi() async {
+    if (_busy || !_formKey.currentState!.validate()) return;
+    if (widget.upiQr?.hasAmountParameter == true &&
+        widget.upiQr?.amount == null) {
+      _showMessage('The QR code contains an invalid amount.');
+      return;
+    }
+    final onUpiPay = widget.onUpiPay;
+    if (onUpiPay == null) {
+      _showMessage('UPI payment is not available right now.');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final transaction = _createTransaction();
+      if (await onUpiPay(transaction) && mounted) {
+        _saved = true;
+        Navigator.of(context).pop(transaction);
+      }
+    } catch (error) {
+      if (mounted) _showMessage('Could not start the UPI payment: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   void _showMessage(String message) {
@@ -346,11 +471,97 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Widget? _buildFinancialLinks() {
+    if (widget.budgets.isEmpty && widget.financialGoals.isEmpty) return null;
+    final matches = _matchingBudgets;
+    final manualOptions = _availableManualBudgets;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Budget & goal links',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            if (widget.budgets.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                matches.isEmpty
+                    ? 'No budget matches this transaction automatically.'
+                    : 'Matched budgets: ${matches.map((budget) => budget.name).join(', ')}',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontSize: 12,
+                ),
+              ),
+              for (final budget in manualOptions)
+                CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  value: _manualBudgetIds.contains(budget.id),
+                  title: Text(budget.name),
+                  subtitle: Text(
+                    'Manually include in this ${budget.type.label.toLowerCase()} budget',
+                  ),
+                  onChanged: (selected) => setState(() {
+                    if (selected == true) {
+                      _manualBudgetIds.add(budget.id);
+                    } else {
+                      _manualBudgetIds.remove(budget.id);
+                    }
+                  }),
+                ),
+              if (manualOptions.isEmpty && matches.isNotEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(top: 5),
+                  child: Text(
+                    'All eligible budgets already match automatically.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+            ],
+            if (widget.financialGoals.isNotEmpty) ...[
+              if (widget.budgets.isNotEmpty) const SizedBox(height: 10),
+              DropdownButtonFormField<String?>(
+                key: ValueKey('transaction-goal-$_financialGoalId'),
+                initialValue: _financialGoalId,
+                decoration: const InputDecoration(labelText: 'Financial goal'),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('No goal'),
+                  ),
+                  ...widget.financialGoals.map(
+                    (goal) => DropdownMenuItem<String?>(
+                      value: goal.id,
+                      child: Text(goal.name),
+                    ),
+                  ),
+                ],
+                onChanged: (value) => setState(() => _financialGoalId = value),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text(
+                  'Linked transaction amounts count toward goal progress.',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final categories = _availableCategories;
     final subcategories = _selectedCategory?.subcategories ?? const <String>[];
     final existing = widget.existing != null;
+    final upiQr = widget.upiQr;
 
     return Scaffold(
       appBar: AppBar(
@@ -367,26 +578,78 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
           children: [
-            SegmentedButton<TransactionKind>(
-              segments: const [
-                ButtonSegment(
-                  value: TransactionKind.expense,
-                  label: Text('Expense'),
-                  icon: Icon(Icons.north_east_rounded),
+            if (upiQr == null)
+              SegmentedButton<TransactionKind>(
+                segments: const [
+                  ButtonSegment(
+                    value: TransactionKind.expense,
+                    label: Text('Expense'),
+                    icon: Icon(Icons.north_east_rounded),
+                  ),
+                  ButtonSegment(
+                    value: TransactionKind.income,
+                    label: Text('Income'),
+                    icon: Icon(Icons.south_west_rounded),
+                  ),
+                ],
+                selected: {_kind},
+                onSelectionChanged: (selection) => _changeKind(selection.first),
+              ),
+            if (upiQr != null) ...[
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        upiQr.payeeName ?? 'UPI vendor',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      if (upiQr.payeeVpa != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text('UPI ID: ${upiQr.payeeVpa}'),
+                        ),
+                      if (upiQr.merchantCode != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text('Merchant code: ${upiQr.merchantCode}'),
+                        ),
+                      const SizedBox(height: 6),
+                      ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: EdgeInsets.zero,
+                        title: const Text('Show scanned QR data'),
+                        children: [
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: SelectableText(upiQr.raw),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-                ButtonSegment(
-                  value: TransactionKind.income,
-                  label: Text('Income'),
-                  icon: Icon(Icons.south_west_rounded),
+              ),
+              if (upiQr.hasAmountParameter && upiQr.amount == null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    'This QR code contains an invalid amount. It cannot be '
+                    'launched safely.',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
                 ),
-              ],
-              selected: {_kind},
-              onSelectionChanged: (selection) => _changeKind(selection.first),
-            ),
+              const SizedBox(height: 14),
+            ],
             const SizedBox(height: 22),
             TextFormField(
               key: const ValueKey('transaction-amount'),
               controller: _amountController,
+              obscureText: widget.maskAmounts,
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
               ),
@@ -395,6 +658,7 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
                 prefixText: '₹ ',
                 hintText: '0.00',
               ),
+              readOnly: upiQr?.amount != null,
               validator: (value) {
                 final amount = double.tryParse(value?.trim() ?? '');
                 if (amount == null || !amount.isFinite || amount <= 0) {
@@ -403,6 +667,14 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
                 return null;
               },
             ),
+            if (upiQr != null && !upiQr.hasAmountParameter)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('This amount will be prefilled in your UPI app.'),
+                ),
+              ),
             const SizedBox(height: 14),
             TextFormField(
               key: const ValueKey('transaction-title'),
@@ -415,6 +687,19 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
               ),
               validator: (value) =>
                   value?.trim().isEmpty ?? true ? 'Enter a title' : null,
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              key: const ValueKey('transaction-notes'),
+              controller: _notesController,
+              textCapitalization: TextCapitalization.sentences,
+              minLines: 2,
+              maxLines: 4,
+              decoration: const InputDecoration(
+                labelText: 'Description (optional)',
+                hintText: 'Add any extra details',
+                alignLabelWithHint: true,
+              ),
             ),
             const SizedBox(height: 14),
             _CategorySuggestionGlow(
@@ -505,6 +790,10 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
                   style: TextStyle(fontSize: 12),
                 ),
               ),
+            if (_buildFinancialLinks() case final financialLinks?) ...[
+              const SizedBox(height: 14),
+              financialLinks,
+            ],
             const SizedBox(height: 14),
             const SizedBox(height: 6),
             const Text(
@@ -529,28 +818,42 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
                 ),
               ],
             ),
+            if (_showPaidStatus && upiQr == null)
+              SwitchListTile.adaptive(
+                key: const ValueKey('transaction-paid-status'),
+                contentPadding: EdgeInsets.zero,
+                value: _isPaid,
+                onChanged: (value) => setState(() => _isPaid = value),
+                title: const Text('Paid'),
+                subtitle: Text(
+                  _isPaid
+                      ? 'This will be recorded as a transaction.'
+                      : 'This stays unpaid and appears in upcoming payments.',
+                ),
+              ),
             const SizedBox(height: 20),
-            Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'Attachments',
-                    style: TextStyle(fontWeight: FontWeight.w700),
+            if (upiQr == null)
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Attachments',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
                   ),
-                ),
-                TextButton.icon(
-                  onPressed: _busy ? null : _pickPhotos,
-                  icon: const Icon(Icons.photo_library_outlined, size: 18),
-                  label: const Text('Photo'),
-                ),
-                TextButton.icon(
-                  onPressed: _busy ? null : _pickFiles,
-                  icon: const Icon(Icons.attach_file, size: 18),
-                  label: const Text('File'),
-                ),
-              ],
-            ),
-            if (_attachments.isEmpty)
+                  TextButton.icon(
+                    onPressed: _busy ? null : _pickPhotos,
+                    icon: const Icon(Icons.photo_library_outlined, size: 18),
+                    label: const Text('Photo'),
+                  ),
+                  TextButton.icon(
+                    onPressed: _busy ? null : _pickFiles,
+                    icon: const Icon(Icons.attach_file, size: 18),
+                    label: const Text('File'),
+                  ),
+                ],
+              ),
+            if (upiQr == null && _attachments.isEmpty)
               const Padding(
                 padding: EdgeInsets.only(bottom: 8),
                 child: Text(
@@ -558,7 +861,7 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
                   style: TextStyle(color: Color(0xFF747B76), fontSize: 12),
                 ),
               )
-            else
+            else if (upiQr == null)
               ..._attachments.map(
                 (attachment) => attachment.isImage
                     ? Padding(
@@ -592,7 +895,12 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
               ),
             const SizedBox(height: 24),
             FilledButton(
-              onPressed: _busy ? null : _save,
+              key: const ValueKey('save-transaction-button'),
+              onPressed: _busy
+                  ? null
+                  : upiQr == null
+                      ? _save
+                      : _payWithUpi,
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(54),
                 shape: RoundedRectangleBorder(
@@ -600,11 +908,15 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
                 ),
               ),
               child: Text(
-                widget.confirmDraft
-                    ? 'Confirm payment'
-                    : existing
-                        ? 'Save changes'
-                        : 'Save transaction',
+                _busy && upiQr != null
+                    ? 'Opening UPI app…'
+                    : upiQr != null
+                        ? 'Pay with UPI'
+                        : widget.confirmDraft
+                            ? 'Confirm payment'
+                            : existing
+                                ? 'Save changes'
+                                : 'Save transaction',
               ),
             ),
           ],

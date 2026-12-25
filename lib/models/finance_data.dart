@@ -438,7 +438,11 @@ class FinanceTransaction {
     this.loanInstallmentIndex,
     this.scheduledPaymentId,
     this.scheduledPaymentOccurrence,
-  }) : attachments = List.unmodifiable(attachments);
+    this.notes = '',
+    this.financialGoalId,
+    List<String> manualBudgetIds = const [],
+  })  : attachments = List.unmodifiable(attachments),
+        manualBudgetIds = List.unmodifiable(manualBudgetIds.toSet());
 
   final String id;
   final TransactionKind kind;
@@ -453,6 +457,9 @@ class FinanceTransaction {
   final int? loanInstallmentIndex;
   final String? scheduledPaymentId;
   final DateTime? scheduledPaymentOccurrence;
+  final String notes;
+  final String? financialGoalId;
+  final List<String> manualBudgetIds;
 
   factory FinanceTransaction.create({
     String? id,
@@ -468,6 +475,9 @@ class FinanceTransaction {
     int? loanInstallmentIndex,
     String? scheduledPaymentId,
     DateTime? scheduledPaymentOccurrence,
+    String notes = '',
+    String? financialGoalId,
+    List<String> manualBudgetIds = const [],
   }) {
     return FinanceTransaction(
       id: id ?? const Uuid().v4(),
@@ -483,6 +493,9 @@ class FinanceTransaction {
       loanInstallmentIndex: loanInstallmentIndex,
       scheduledPaymentId: scheduledPaymentId,
       scheduledPaymentOccurrence: scheduledPaymentOccurrence,
+      notes: notes,
+      financialGoalId: financialGoalId,
+      manualBudgetIds: manualBudgetIds,
     );
   }
 
@@ -500,6 +513,9 @@ class FinanceTransaction {
         loanInstallmentIndex: loanInstallmentIndex,
         scheduledPaymentId: scheduledPaymentId,
         scheduledPaymentOccurrence: scheduledPaymentOccurrence,
+        notes: notes,
+        financialGoalId: financialGoalId,
+        manualBudgetIds: manualBudgetIds,
       );
 
   Map<String, Object?> toJson() => {
@@ -518,10 +534,19 @@ class FinanceTransaction {
         'scheduledPaymentId': scheduledPaymentId,
         'scheduledPaymentOccurrence':
             scheduledPaymentOccurrence?.toIso8601String(),
+        'notes': notes,
+        'financialGoalId': financialGoalId,
+        'manualBudgetIds': manualBudgetIds,
       };
 
   factory FinanceTransaction.fromJson(Map<String, Object?> json) {
     final rawAttachments = json['attachments'];
+    final rawBudgetIds = json['manualBudgetIds'];
+    if (rawBudgetIds != null &&
+        (rawBudgetIds is! List<Object?> ||
+            rawBudgetIds.any((item) => item is! String))) {
+      throw const FormatException('Manual budget links are invalid.');
+    }
     return FinanceTransaction(
       id: json['id']! as String,
       kind: TransactionKindLabel.fromJson(json['kind']),
@@ -540,7 +565,183 @@ class FinanceTransaction {
       scheduledPaymentOccurrence: json['scheduledPaymentOccurrence'] == null
           ? null
           : DateTime.parse(json['scheduledPaymentOccurrence']! as String),
+      notes: json['notes'] as String? ?? '',
+      financialGoalId: json['financialGoalId'] as String?,
+      manualBudgetIds: rawBudgetIds is List
+          ? rawBudgetIds.whereType<String>().toList()
+          : const [],
     );
+  }
+}
+
+enum FinanceBudgetType { expense, savings }
+
+extension FinanceBudgetTypeLabel on FinanceBudgetType {
+  String get label => switch (this) {
+        FinanceBudgetType.expense => 'Expense',
+        FinanceBudgetType.savings => 'Savings',
+      };
+
+  TransactionKind get transactionKind => switch (this) {
+        FinanceBudgetType.expense => TransactionKind.expense,
+        FinanceBudgetType.savings => TransactionKind.income,
+      };
+}
+
+enum FinanceBudgetPeriod { day, week, month, year }
+
+extension FinanceBudgetPeriodLabel on FinanceBudgetPeriod {
+  String get label => switch (this) {
+        FinanceBudgetPeriod.day => 'Day',
+        FinanceBudgetPeriod.week => 'Week',
+        FinanceBudgetPeriod.month => 'Month',
+        FinanceBudgetPeriod.year => 'Year',
+      };
+}
+
+class FinanceBudget {
+  FinanceBudget({
+    required this.id,
+    required String name,
+    required double amount,
+    required this.type,
+    required this.period,
+    required DateTime startDate,
+    List<String> includedCategoryIds = const [],
+    List<String> excludedCategoryIds = const [],
+  })  : name = name.trim(),
+        amount = (amount * 100).roundToDouble() / 100,
+        startDate = _dateOnly(startDate),
+        includedCategoryIds = List.unmodifiable(includedCategoryIds.toSet()),
+        excludedCategoryIds = List.unmodifiable(excludedCategoryIds.toSet()) {
+    if (id.isEmpty ||
+        this.name.isEmpty ||
+        !amount.isFinite ||
+        this.amount <= 0 ||
+        this
+            .includedCategoryIds
+            .toSet()
+            .intersection(this.excludedCategoryIds.toSet())
+            .isNotEmpty) {
+      throw const FormatException('Budget details are invalid.');
+    }
+  }
+
+  final String id;
+  final String name;
+  final double amount;
+  final FinanceBudgetType type;
+  final FinanceBudgetPeriod period;
+  final DateTime startDate;
+  final List<String> includedCategoryIds;
+  final List<String> excludedCategoryIds;
+
+  BudgetPeriodRange? rangeFor(DateTime date) {
+    final dateOnly = _dateOnly(date);
+    if (dateOnly.isBefore(startDate)) return null;
+    var index = switch (period) {
+      FinanceBudgetPeriod.day => dateOnly.difference(startDate).inDays,
+      FinanceBudgetPeriod.week => dateOnly.difference(startDate).inDays ~/ 7,
+      FinanceBudgetPeriod.month => (dateOnly.year - startDate.year) * 12 +
+          dateOnly.month -
+          startDate.month,
+      FinanceBudgetPeriod.year => dateOnly.year - startDate.year,
+    };
+    var start = _periodStartAt(index);
+    if (dateOnly.isBefore(start)) {
+      index--;
+      start = _periodStartAt(index);
+    }
+    return BudgetPeriodRange(start: start, end: _periodStartAt(index + 1));
+  }
+
+  bool matchesCategory(String categoryId) {
+    if (excludedCategoryIds.contains(categoryId)) return false;
+    return includedCategoryIds.isEmpty ||
+        includedCategoryIds.contains(categoryId);
+  }
+
+  bool matchesTransaction(
+    FinanceTransaction transaction, {
+    bool manuallyLinked = false,
+  }) {
+    if (transaction.isDraft ||
+        transaction.kind != type.transactionKind ||
+        rangeFor(transaction.occurredAt) == null) {
+      return false;
+    }
+    return manuallyLinked || matchesCategory(transaction.categoryId);
+  }
+
+  BudgetPeriodRange? currentRange([DateTime? date]) =>
+      rangeFor(date ?? DateTime.now());
+
+  DateTime _periodStartAt(int index) => switch (period) {
+        FinanceBudgetPeriod.day => startDate.add(Duration(days: index)),
+        FinanceBudgetPeriod.week => startDate.add(Duration(days: index * 7)),
+        FinanceBudgetPeriod.month => _addMonths(startDate, index),
+        FinanceBudgetPeriod.year => _addMonths(startDate, index * 12),
+      };
+
+  static DateTime _addMonths(DateTime date, int count) {
+    final month = DateTime(date.year, date.month + count);
+    final lastDay = DateTime(month.year, month.month + 1, 0).day;
+    return DateTime(
+      month.year,
+      month.month,
+      date.day <= lastDay ? date.day : lastDay,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'name': name,
+        'amount': amount,
+        'type': type.name,
+        'period': period.name,
+        'startDate': startDate.toIso8601String(),
+        'includedCategoryIds': includedCategoryIds,
+        'excludedCategoryIds': excludedCategoryIds,
+      };
+
+  factory FinanceBudget.fromJson(Map<String, Object?> json) {
+    List<String> categoryIds(String key) {
+      final value = json[key];
+      if (value == null) return const [];
+      if (value is! List<Object?> || value.any((item) => item is! String)) {
+        throw FormatException('Budget $key are invalid.');
+      }
+      return value.cast<String>();
+    }
+
+    return FinanceBudget(
+      id: json['id']! as String,
+      name: json['name']! as String,
+      amount: (json['amount']! as num).toDouble(),
+      type: FinanceBudgetType.values.firstWhere(
+        (item) => item.name == json['type'],
+        orElse: () => throw const FormatException('Budget type is invalid.'),
+      ),
+      period: FinanceBudgetPeriod.values.firstWhere(
+        (item) => item.name == json['period'],
+        orElse: () => throw const FormatException('Budget period is invalid.'),
+      ),
+      startDate: DateTime.parse(json['startDate']! as String),
+      includedCategoryIds: categoryIds('includedCategoryIds'),
+      excludedCategoryIds: categoryIds('excludedCategoryIds'),
+    );
+  }
+}
+
+class BudgetPeriodRange {
+  const BudgetPeriodRange({required this.start, required this.end});
+
+  final DateTime start;
+  final DateTime end;
+
+  bool contains(DateTime date) {
+    final value = _dateOnly(date);
+    return !value.isBefore(start) && value.isBefore(end);
   }
 }
 
@@ -887,18 +1088,21 @@ class FinanceData {
     List<FinanceLoan> loans = const [],
     List<FinanceScheduledPayment> scheduledPayments = const [],
     List<FinancialGoal> financialGoals = const [],
+    List<FinanceBudget> budgets = const [],
     this.themeMode = AppThemeMode.system,
   })  : transactions = List.unmodifiable(transactions),
         categories = List.unmodifiable(categories),
         loans = List.unmodifiable(loans),
         scheduledPayments = List.unmodifiable(scheduledPayments),
-        financialGoals = List.unmodifiable(financialGoals);
+        financialGoals = List.unmodifiable(financialGoals),
+        budgets = List.unmodifiable(budgets);
 
   final List<FinanceTransaction> transactions;
   final List<FinanceCategory> categories;
   final List<FinanceLoan> loans;
   final List<FinanceScheduledPayment> scheduledPayments;
   final List<FinancialGoal> financialGoals;
+  final List<FinanceBudget> budgets;
   final AppThemeMode themeMode;
 
   static FinanceData initial() =>
@@ -1023,6 +1227,7 @@ class FinanceData {
     List<FinanceLoan>? loans,
     List<FinanceScheduledPayment>? scheduledPayments,
     List<FinancialGoal>? financialGoals,
+    List<FinanceBudget>? budgets,
     AppThemeMode? themeMode,
   }) =>
       FinanceData(
@@ -1031,6 +1236,7 @@ class FinanceData {
         loans: loans ?? this.loans,
         scheduledPayments: scheduledPayments ?? this.scheduledPayments,
         financialGoals: financialGoals ?? this.financialGoals,
+        budgets: budgets ?? this.budgets,
         themeMode: themeMode ?? this.themeMode,
       );
 
@@ -1042,6 +1248,7 @@ class FinanceData {
         'scheduledPayments':
             scheduledPayments.map((payment) => payment.toJson()).toList(),
         'financialGoals': financialGoals.map((goal) => goal.toJson()).toList(),
+        'budgets': budgets.map((budget) => budget.toJson()).toList(),
         'themeMode': themeMode.name,
       };
 
@@ -1049,12 +1256,16 @@ class FinanceData {
     final rawLoans = json['loans'];
     final rawScheduledPayments = json['scheduledPayments'];
     final rawFinancialGoals = json['financialGoals'];
+    final rawBudgets = json['budgets'];
     if (rawScheduledPayments != null &&
         rawScheduledPayments is! List<Object?>) {
       throw const FormatException('Scheduled payments are invalid.');
     }
     if (rawFinancialGoals != null && rawFinancialGoals is! List<Object?>) {
       throw const FormatException('Financial goals are invalid.');
+    }
+    if (rawBudgets != null && rawBudgets is! List<Object?>) {
+      throw const FormatException('Budgets are invalid.');
     }
     return FinanceData(
       transactions: (json['transactions']! as List<Object?>)
@@ -1079,6 +1290,11 @@ class FinanceData {
       financialGoals: (rawFinancialGoals as List<Object?>? ?? const [])
           .map(
             (item) => FinancialGoal.fromJson(item! as Map<String, Object?>),
+          )
+          .toList(),
+      budgets: (rawBudgets as List<Object?>? ?? const [])
+          .map(
+            (item) => FinanceBudget.fromJson(item! as Map<String, Object?>),
           )
           .toList(),
       themeMode: AppThemeMode.values.firstWhere(

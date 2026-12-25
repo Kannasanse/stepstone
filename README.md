@@ -51,6 +51,45 @@ manual savings contributions. Gemini can draft a savings plan from the goal
 details; common identifiers are masked, and transaction and investment data
 are not sent. Automated recurring goal contributions are not included.
 
+Expense and savings budgets repeat by day, week, month, or year from their
+configured start date. Budgets can include or exclude categories, summarize
+matching transactions on the dashboard, and open a list of the transactions
+counted in a budget. Transactions can also be linked to a goal or manually
+assigned to a budget, and may include an optional note.
+
+Enable **Mask amounts** in Settings to replace financial amounts with their
+percentage share in transaction, budget, goal, analysis, loan, scheduled
+payment, and UPI-log views. Amount fields are obscured while masking is on.
+
+## UPI Scan & Pay (Android feasibility test)
+
+Scan & Pay accepts `upi://pay` QR codes, displays the vendor details and raw
+QR data, and pre-fills the transaction form. Add an amount if the QR has none
+and choose a category; Talli remembers the category for the vendor's UPI ID.
+When the QR has no `am` parameter, the entered amount is added to the payment
+URI and prefilled in the selected UPI app. If the QR already has an amount, its
+original URI and amount are retained.
+
+When **Pay with UPI** is tapped, Talli stores a pending attempt locally before
+opening Android's UPI app chooser. The app never reads SMS or notifications,
+does not use an account aggregator, and never handles a UPI PIN. A response
+explicitly reporting `Status=SUCCESS` is added to transaction totals; an
+explicit failure is not. Empty, unclear, submitted, or cancelled results stay
+pending and ask whether the payment went through. Unresolved attempts are
+prompted again the next time Talli opens. A UPI app's response is not a bank
+statement or independent proof of settlement.
+
+Review attempts and export their CSV from **Settings → Payments → UPI test
+log**. The log includes QR and response data, status source, whether the amount
+was appended, and tester-entered app/note. UPI attempt logs and vendor-category
+memory stay in the on-device SQLite database; they are not part of account
+backup or Google Drive sync.
+
+Test on a physical Android phone with real vendor QR codes and multiple UPI
+apps. Some UPI apps may reject payments launched by another app, and a build
+or parser test cannot establish that a real payment will be accepted. Manual
+transaction entry continues to work independently.
+
 ## Run
 
 Install the Flutter stable SDK and Android Studio with an Android SDK, then run:
@@ -61,20 +100,44 @@ flutter run
 ```
 
 Transactions, custom categories, loans, and attachment copies stay on the
-device. Account backup can create JSON or CSV files through Android's save
-picker. The CSV account backup includes categories, transactions, loans,
-scheduled payments, and pending drafts; importing it merges records by ID and
-retains local-only records. Financial goals and their contribution history are
-included. Attachment files are omitted from CSV backups,
-while local attachments remain intact when matching records are merged.
-Transaction CSV imports remain available separately. Talli does not retain
-Google credentials or perform automatic sync; move the backup file between
-devices to import it there.
+device by default. Account backup can create JSON or CSV files through
+Android's save picker. The CSV account backup includes categories, transactions, loans, scheduled
+payments, pending drafts, financial goals, and budgets;
+importing it merges records by ID and retains local-only records. Attachment
+files are omitted from CSV backups, while local attachments remain intact when
+matching records are merged. Transaction CSV imports remain available
+separately.
 
-CSV files should include `Date`, `Type`, `Amount`, `Category`, and
-`Subcategory` columns. `Description` and `Time` are optional. Dates may be
-ISO (`YYYY-MM-DD`) or day-first (`DD/MM/YYYY`); quoted fields and commas in
-descriptions are supported.
+Google Drive backup is optional and can be enabled from Settings by signing in
+with Google. Talli stores one CSV snapshot in the account's private Drive
+`appDataFolder`, which is hidden from the normal Drive file list and accessible
+only to Talli. Signing in on another device automatically merges the cloud
+snapshot with local records by ID; matching records use the cloud version and
+local-only records remain. Attachment files are not uploaded. Manual sync is
+available in Settings, and Android schedules a network-constrained daily
+backup; Android may defer that work based on battery and background limits.
+Settings shows the last successful sync time.
+
+To configure Google sign-in, enable the Google Drive API in a Google Cloud
+project, configure its OAuth consent screen, and create an Android OAuth client
+for package `app.pocketledger.finance_tracker` using the app signing
+certificate's SHA-1 fingerprint. Also create a Web application OAuth client
+and pass its client ID as `GOOGLE_SERVER_CLIENT_ID` at build time:
+
+```sh
+flutter run --dart-define=GOOGLE_SERVER_CLIENT_ID=WEB_CLIENT_ID.apps.googleusercontent.com
+flutter build apk --release --dart-define=GOOGLE_SERVER_CLIENT_ID=WEB_CLIENT_ID.apps.googleusercontent.com
+```
+
+Replace `WEB_CLIENT_ID.apps.googleusercontent.com` with the Web application
+client ID. Google credentials are managed by the Google Sign-In SDK and are
+not included in Talli's finance backup.
+
+Transaction CSV files should include `Date`, `Type`, `Amount`, `Category`, and
+`Subcategory` columns. `Description`, `Transaction notes`, and `Time` are
+optional. Dates may be ISO (`YYYY-MM-DD`) or day-first (`DD/MM/YYYY`); quoted
+fields and commas in descriptions are supported. Category CSV import accepts
+exactly two columns: `Category` and `Subcategory`.
 
 ## Test
 
