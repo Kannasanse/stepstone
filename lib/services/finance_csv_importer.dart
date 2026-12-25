@@ -1,6 +1,7 @@
 import 'package:uuid/uuid.dart';
 
 import '../models/finance_data.dart';
+import 'csv_codec.dart';
 
 class CsvImportException implements Exception {
   const CsvImportException(this.message);
@@ -15,7 +16,12 @@ class FinanceCsvImporter {
   static const _maximumRows = 10000;
 
   static FinanceData importTransactions(String input, FinanceData current) {
-    final rows = _parseCsv(input);
+    late final List<List<String>> rows;
+    try {
+      rows = CsvCodec.decode(input);
+    } on FormatException catch (error) {
+      throw CsvImportException(error.message.toString());
+    }
     if (rows.isEmpty) {
       throw const CsvImportException('The CSV file is empty.');
     }
@@ -40,6 +46,10 @@ class FinanceCsvImporter {
     final timeIndex = _headerIndex(headers, const {'time', 'transactiontime'});
     final descriptionIndex =
         _headerIndex(headers, const {'description', 'details', 'notes'});
+    final notesIndex = _headerIndex(
+      headers,
+      const {'transactionnotes', 'additionalnotes', 'memo'},
+    );
 
     if (dateIndex < 0 ||
         amountIndex < 0 ||
@@ -69,6 +79,8 @@ class FinanceCsvImporter {
         final amountText = valueAt(amountIndex);
         final categoryName = valueAt(categoryIndex);
         final subcategory = valueAt(subcategoryIndex);
+        final title = valueAt(descriptionIndex);
+        final notes = valueAt(notesIndex);
         if (dateText.isEmpty ||
             amountText.isEmpty ||
             categoryName.isEmpty ||
@@ -96,7 +108,8 @@ class FinanceCsvImporter {
             amount: amount.abs(),
             categoryId: category.id,
             subcategory: subcategory,
-            description: valueAt(descriptionIndex),
+            description: title.isEmpty ? subcategory : title,
+            notes: notes,
             occurredAt: occurredAt,
             attachments: const [],
           ),
@@ -113,60 +126,6 @@ class FinanceCsvImporter {
       transactions: [...current.transactions, ...imported],
       categories: categories,
     );
-  }
-
-  static List<List<String>> _parseCsv(String input) {
-    final source = input.startsWith('\uFEFF') ? input.substring(1) : input;
-    final rows = <List<String>>[];
-    final row = <String>[];
-    final field = StringBuffer();
-    var quoted = false;
-
-    for (var index = 0; index < source.length; index++) {
-      final character = source[index];
-      if (quoted) {
-        if (character == '"') {
-          if (index + 1 < source.length && source[index + 1] == '"') {
-            field.write('"');
-            index++;
-          } else {
-            quoted = false;
-          }
-        } else {
-          field.write(character);
-        }
-        continue;
-      }
-
-      if (character == '"' && field.length == 0) {
-        quoted = true;
-      } else if (character == ',' || character == '\n' || character == '\r') {
-        row.add(field.toString());
-        field.clear();
-        if (character == ',') continue;
-        if (character == '\r' &&
-            index + 1 < source.length &&
-            source[index + 1] == '\n') {
-          index++;
-        }
-        rows.add(List.unmodifiable(row));
-        row.clear();
-      } else if (character == '"') {
-        throw const CsvImportException('The CSV contains an unexpected quote.');
-      } else {
-        field.write(character);
-      }
-    }
-
-    if (quoted) {
-      throw const CsvImportException(
-          'The CSV contains an unclosed quoted field.');
-    }
-    if (field.length > 0 || row.isNotEmpty) {
-      row.add(field.toString());
-      rows.add(List.unmodifiable(row));
-    }
-    return rows;
   }
 
   static int _headerIndex(List<String> headers, Set<String> aliases) =>

@@ -1,8 +1,12 @@
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/finance_data.dart';
+import '../services/finance_category_csv_importer.dart';
 import '../widgets/category_icon_pack.dart';
 
 class CategoryManagerScreen extends StatefulWidget {
@@ -22,6 +26,7 @@ class CategoryManagerScreen extends StatefulWidget {
 class _CategoryManagerScreenState extends State<CategoryManagerScreen> {
   late List<FinanceCategory> _categories = [...widget.categories];
   TransactionKind _kind = TransactionKind.expense;
+  bool _importing = false;
 
   List<FinanceCategory> get _visibleCategories =>
       _categories.where((category) => category.kind == _kind).toList();
@@ -91,6 +96,47 @@ class _CategoryManagerScreenState extends State<CategoryManagerScreen> {
     );
   }
 
+  Future<void> _importCsv() async {
+    if (_importing) return;
+    setState(() => _importing = true);
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['csv'],
+        withData: true,
+      );
+      if (picked == null) return;
+      final bytes = picked.files.single.bytes;
+      if (bytes == null) {
+        throw const FormatException('The selected CSV could not be read.');
+      }
+      final result = FinanceCategoryCsvImporter.importCategories(
+        csv: utf8.decode(bytes),
+        existingCategories: _categories,
+        newCategoryKind: _kind,
+      );
+      if (!mounted) return;
+      setState(() => _categories = result.categories);
+      widget.onChanged(result.categories);
+      if (result.addedCategories == 0 && result.addedSubcategories == 0) {
+        _message(
+          'No new categories or subcategories were added. '
+          '${result.ignoredDuplicates} duplicate rows were skipped.',
+        );
+      } else {
+        _message(
+          'Added ${result.addedCategories} categories and '
+          '${result.addedSubcategories} subcategories; '
+          'skipped ${result.ignoredDuplicates} duplicates.',
+        );
+      }
+    } catch (error) {
+      if (mounted) _message('Could not import categories: $error');
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
   void _message(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -99,9 +145,35 @@ class _CategoryManagerScreenState extends State<CategoryManagerScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Categories')),
+        appBar: AppBar(
+          title: const Text('Categories'),
+          actions: [
+            IconButton(
+              tooltip: 'Import categories CSV',
+              onPressed: _importing ? null : _importCsv,
+              icon: _importing
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.upload_file_outlined),
+            ),
+          ],
+        ),
         body: Column(
           children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 2, 20, 8),
+              child: Text(
+                'Import a CSV with Category and Subcategory columns. '
+                'New categories use the selected ${_kind.label.toLowerCase()} '
+                'type; matching categories keep their existing type.',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontSize: 12,
+                ),
+              ),
+            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
               child: SegmentedButton<TransactionKind>(
